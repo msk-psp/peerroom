@@ -22,7 +22,7 @@ ROOT = Path.home() / ".local/state/agent-peer-p2p"
 APPS = Path.home() / "Applications"
 APP = APPS / (NAME + ".app")
 PROGRAM = "Applications/Peer Room Link.app/Contents/Resources/peer-link.pyz"
-SWIFT = ("PeerRoom.swift", "Conversations.swift", "Alerts.swift", "Sharing.swift")
+SWIFT = ("PeerRoom.swift", "Conversations.swift", "Alerts.swift", "Sharing.swift", "Updates.swift")
 CLIENT = ("direct", "native", "p2p", "pairing", "personas", "journal", "participation")
 PYTHON = ("__main__.py", "peer/__init__.py") + tuple(
     "peer/" + name + ".py" for name in CLIENT
@@ -38,6 +38,10 @@ README = """# Peer Room Link v{version} 설치 및 업데이트
 기존 휴대용 Peer를 사용한 Mac 계정에서 설치합니다. 인증서, 키, 페어링을 옮길 필요가 없습니다.
 소스에서 직접 빌드하고 로컬 서명합니다. macOS 14 이상, Python 3.10 이상과 TLS 1.3,
 Xcode Command Line Tools의 Swift 컴파일러가 필요합니다. 관리자 권한은 사용하지 않습니다.
+
+1.2.2 이상을 이미 설치했다면 왼쪽 아래의 업데이트 버튼을 누르세요. 수신 중인 작업이 끝난 뒤
+새 버전을 받아 검증하고 이 Mac에서 빌드한 다음 다시 엽니다. 기존 훅과 보관 설정은 유지합니다.
+처음 설치하거나 버튼이 없는 버전을 사용 중이면 아래 절차를 따르세요.
 
 1. 전달받은 ZIP의 SHA-256을 별도 경로로 대조합니다. 일치하면 새 폴더에 풀고 소스를 확인합니다.
 2. 기존 Peer Room Link 앱을 닫습니다. 진행 중인 질문이 있으면 먼저 처리하세요. 기존 수신이 끝난 상태에서 진행합니다.
@@ -259,7 +263,8 @@ def build(stage, work):
                 "CFBundleName": NAME,
                 "CFBundleExecutable": binary.name,
                 "CFBundlePackageType": "APPL",
-                "CFBundleVersion": "3",
+                "CFBundleVersion": "6",
+                "PeerPython": sys.executable,
                 "CFBundleShortVersionString": package_version(SOURCE / "src/peer"),
                 "LSMinimumSystemVersion": "14.0",
                 "NSHighResolutionCapable": True,
@@ -306,6 +311,7 @@ def main():
     choice = parser.add_mutually_exclusive_group()
     choice.add_argument("--export", type=Path)
     choice.add_argument("--install", action="store_true")
+    choice.add_argument("--stage-only", action="store_true", help=argparse.SUPPRESS)
     choice.add_argument("--remove-hook", action="store_true")
     parser.add_argument("--claude-hook", action="store_true")
     args = parser.parse_args()
@@ -344,6 +350,12 @@ def main():
         ["/usr/bin/xcrun", "--find", "swiftc"], check=True, capture_output=True
     )
     print("설치 가능", APP)
+    if args.stage_only:
+        # The running app verifies this bundle and swaps it in after the build.
+        guard(not os.path.lexists(SOURCE / APP.name), "빌드할 위치가 비어 있지 않습니다.")
+        with tempfile.TemporaryDirectory(prefix=".peer-build-", dir=SOURCE) as work:
+            build(SOURCE / APP.name, Path(work))
+        return
     if not args.install:
         return
     APPS.mkdir(exist_ok=True, mode=0o700)

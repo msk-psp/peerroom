@@ -27,13 +27,25 @@ cat > "$bundle/Info.plist" <<EOF
 <key>CFBundleName</key><string>Peer Room</string>
 <key>CFBundleExecutable</key><string>PeerRoom</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>4</string>
+<key>CFBundleVersion</key><string>6</string>
 <key>CFBundleShortVersionString</key><string>$version</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 EOF
-/usr/bin/swiftc -parse-as-library -O -target "$(uname -m)-apple-macosx14.0" "$dir/PeerRoom.swift" "$dir/Alerts.swift" "$dir/Conversations.swift" "$dir/Sharing.swift" -o "$bundle/MacOS/PeerRoom"
+build_arch() {
+    /usr/bin/swiftc -parse-as-library -O -target "$1-apple-macosx14.0" \
+        -file-prefix-map "$dir"=. -debug-prefix-map "$dir"=. \
+        "$dir/PeerRoom.swift" "$dir/Alerts.swift" "$dir/Conversations.swift" \
+        "$dir/Sharing.swift" "$dir/Updates.swift" -o "$2"
+}
+if [ "${1:-}" = --universal ]; then
+    build_arch arm64 "$stage/arm64"
+    build_arch x86_64 "$stage/x86_64"
+    /usr/bin/lipo -create "$stage/arm64" "$stage/x86_64" -output "$bundle/MacOS/PeerRoom"
+else
+    build_arch "$(uname -m)" "$bundle/MacOS/PeerRoom"
+fi
 /usr/bin/codesign --force --sign - "$stage/$name"
 /usr/bin/codesign --verify --strict "$stage/$name"
 if [ -d "$target" ]; then mv "$target" "$stage/previous"; fi

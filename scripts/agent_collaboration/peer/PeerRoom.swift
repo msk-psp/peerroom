@@ -406,6 +406,7 @@ private struct Lounge: View {
             }
             Spacer(minLength: 0)
             Divider()
+            UpdateButton()
             Label("이 Mac에서만 표시", systemImage: "lock")
                 .font(.caption).foregroundStyle(.secondary).padding(.leading, 7)
         }.font(.callout).padding(.vertical, 18).padding(.horizontal, 14)

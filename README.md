@@ -8,6 +8,17 @@ Codex와 Claude Code의 작업창에서 동료의 에이전트에게 질문하�
 
 예를 들어 두 사람이 예약 기능을 개발할 때, 한쪽 에이전트가 “예약 취소 후 같은 좌석을 언제 다시 선택할 수 있나요?”라는 질문을 작성합니다. 소유자가 원문을 확인하고 전송하면 상대 에이전트가 자신의 작업창에서 답변을 작성합니다. 기존 채팅이나 프로젝트 파일은 자동으로 전송하지 않습니다.
 
+## 앱 업데이트
+
+**1.2.2부터 왼쪽 아래의 업데이트 버튼을 한 번 누르세요.** 최신 버전이면 결과만 표시합니다. 새 버전이 있으면 서명과 파일을 검증하고 설치한 뒤 다시 엽니다. 새 앱을 열지 못하면 이전 버전으로 되돌립니다.
+
+- **1.2.1에서 처음 전환할 때**는 [최신 릴리스](https://github.com/msk-psp/peerroom/releases/latest)에서 기존 앱에 맞는 ZIP을 한 번 받아야 합니다. Peer Room은 `Peer-Room-macOS-universal.zip`을 풀어 `~/Applications/Peer Room.app`을 교체하세요. Link는 `Peer-Room-Link.zip`을 풀고 폴더 안의 설치 안내를 따르세요.
+- 두 앱 모두 사용자 계정의 `~/Applications`에서 실행해야 합니다. 다운로드 폴더에서는 설치를 진행하지 않습니다. 메인 앱은 앱 본체만 갱신합니다. 별도로 설치한 CLI와 작업창 훅은 유지합니다.
+- Link는 기존 Python과 Xcode Command Line Tools로 앱과 내장 클라이언트를 함께 빌드합니다. 진행 중인 수신이 끝난 후 업데이트하세요.
+- 업데이트 버튼을 누를 때만 GitHub에서 배포 정보를 받습니다. 앱에 내장한 공개키로 배포 정보의 서명을 확인하고, ZIP의 SHA-256을 대조한 뒤 압축을 풉니다. 대화, 동료 정보, 로컬 설정은 전송하지 않습니다.
+
+앱은 로컬 서명하며 Apple 공증을 받지 않았습니다. 배포본을 실행할 수 없는 경우 아래 절차로 소스에서 빌드할 수 있습니다. 이미 CLI가 있다면 앱 빌드 및 실행 명령만 사용하세요.
+
 ## 설치와 실행
 
 macOS 14 이상, Xcode Command Line Tools의 Swift 컴파일러, Python 3.11 이상과 TLS 1.3, `/usr/bin/openssl`을 준비합니다. 공백이 없는 경로에 설치된 Python을 사용하세요. 아래 명령은 저장소 루트에서 실행합니다.
@@ -107,3 +118,5 @@ node --test tests/test_agent_markdown.cjs
 ```
 
 웹 화면에는 [Marked](scripts/agent_collaboration/web/vendor/marked.LICENSE.txt)가 포함돼 있습니다.
+
+릴리스 관리자는 [업데이트 패키지 빌드와 검증](tools/RELEASING.md)을 참고하세요.

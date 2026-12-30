@@ -135,7 +135,9 @@ final class AlertDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCe
     }
 }
 
+#if !PEER_UPDATE_TESTS
 @main
+#endif
 struct PeerRoomEntry {
     @MainActor static func main() {
         umask(0o077)
