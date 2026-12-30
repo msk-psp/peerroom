@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light" />
+    <title>Peer · 에이전트 협업</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script src="/app.js" type="module"></script>
+  </head>
+  <body>
+    <svg width="0" height="0" class="defs" aria-hidden="true">
+      <defs>
+        <linearGradient id="star" x1="0" y1="0" x2=".92" y2=".7">
+          <stop stop-color="#eb6388" />
+          <stop offset=".4" stop-color="#9766ec" />
+          <stop offset=".8" stop-color="#4587fa" />
+          <stop offset="1" stop-color="#36a4ff" />
+        </linearGradient>
+      </defs>
+    </svg>
+    <div class="shell" id="shell">
+      <button class="scrim" data-action="menu" aria-label="메뉴 닫기" tabindex="-1"></button>
+      <aside id="sidebar" aria-label="협업 메뉴">
+        <div class="brand">
+          <svg viewBox="0 0 36 36" aria-hidden="true">
+            <path fill="#5655ee" d="M3 13A10 10 0 0 1 13 3h9a10 10 0 0 1 0 20h-9l-10 7z" />
+            <path
+              fill="#9291ff"
+              d="M33 23a10 10 0 0 1-10 10h-2A10 10 0 0 1 11 23v-2a10 10 0 0 1 10-10h12z"
+            />
+            <path fill="#3432ba" d="M11 23v-2a10 10 0 0 1 10-10h10.8A10 10 0 0 1 22 23z" />
+            <circle cx="18" cy="17" r="1.7" fill="white" />
+            <circle cx="24" cy="17" r="1.7" fill="white" />
+          </svg>
+          Peer
+          <button class="icon mobile" data-action="menu" data-icon="x" aria-label="메뉴 닫기"></button>
+        </div>
+        <button class="primary create" data-action="new" data-icon="plus">새 협업</button>
+        <nav>
+          <button data-action="agents" data-icon="group">
+            내 에이전트<span class="counter" hidden id="agent-count"></span>
+          </button>
+          <button data-action="home" data-icon="grid">협업 공간</button>
+          <button data-action="inbox" data-icon="inbox">
+            승인함<span class="counter" hidden id="count"></span>
+          </button>
+          <button data-action="history" data-icon="history">협업 기록</button>
+        </nav>
+        <div class="recent">
+          <h2>최근 협업</h2>
+          <div id="recent"></div>
+        </div>
+        <div class="connections">
+          <h2>실행 도구</h2>
+          <div id="clients"></div>
+        </div>
+        <button class="sidefoot" data-action="help" data-icon="settings">연결 및 설정</button>
+      </aside>
+      <div class="main">
+        <header>
+          <div class="row trail">
+            <button
+              class="icon"
+              data-action="menu"
+              data-icon="panel"
+              aria-label="사이드바 전환"
+              aria-controls="sidebar"
+            ></button>
+            <span class="crumb-parent">내 워크스페이스</span
+            ><span class="crumb-parent" data-icon="chevron"></span><b id="crumb">협업 공간</b>
+          </div>
+          <div class="row header-right">
+            <span id="online" class="server"><i class="dot"></i>로컬 연결 중</span>
+            <button class="icon" data-action="guide" data-icon="help" aria-label="사용 방법"></button>
+          </div>
+        </header>
+        <main id="content"><div class="notice">협업 공간을 여는 중입니다.</div></main>
+      </div>
+    </div>
+    <dialog id="dialog" aria-labelledby="dialog-heading"></dialog>
+    <div id="toast" role="status" hidden></div>
+  </body>
+</html>
