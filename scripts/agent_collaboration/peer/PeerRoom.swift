@@ -190,7 +190,7 @@ private struct Entry: View {
 }
 
 private enum RoomPage: Hashable {
-    case all, mine(String), colleague(String), team, question
+    case all, mine(String), colleague(String), team, question, history
 }
 
 private struct RosterSection<Rows: View>: View {
@@ -371,6 +371,12 @@ private struct Lounge: View {
                         }
                     }
                 }.buttonStyle(RoomButtonStyle(kind: .row, selected: page == .question))
+                Button { page = .history } label: {
+                    HStack {
+                        Label("그룹 질문 기록", systemImage: "clock.arrow.circlepath")
+                        Spacer()
+                    }
+                }.buttonStyle(RoomButtonStyle(kind: .row, selected: page == .history))
             }
             Button { page = .all } label: {
                 HStack {
@@ -466,7 +472,7 @@ private struct Lounge: View {
         case .colleague(let id):
             guard let group = directory.colleagues.first(where: { $0.id == id }) else { return nil }
             return ("연결된 동료 · " + group.title, Set(group.agents.map(\.id)))
-        case .team, .question: return nil
+        case .team, .question, .history: return nil
         }
     }
 
@@ -554,6 +560,8 @@ private struct Lounge: View {
             Divider()
             if page == .question {
                 QuestionView(session: question)
+            } else if page == .history {
+                QuestionHistoryView(session: question) { page = .question }
             } else if let scope = conversationScope {
                 Conversations(data: exchanges, directory: directory, title: scope.title,
                               ids: scope.ids, unreadable: exchangeError,

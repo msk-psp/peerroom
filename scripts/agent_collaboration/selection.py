@@ -74,7 +74,9 @@ def parse(stage, text, choices):
     raise direct.Stop("invalid_" + stage)
 
 
-def select(root, names, topic, client, emit, *, expected=None, cancel=None):
+def select(
+    root, names, topic, client, emit, *, expected=None, cancel=None, checkpoint=None
+):
     """Only public contributions cross between isolated clients. Never share ballots."""
     group = swarm.participants(root, names)
     if expected is not None and [personas.reference(a) for a in group] != expected:
@@ -84,10 +86,10 @@ def select(root, names, topic, client, emit, *, expected=None, cancel=None):
         if swarm.participants(root, names) != group:
             raise direct.Stop("settings_changed")
 
-    return conduct(group, topic, client, emit, cancel, validate)
+    return conduct(group, topic, client, emit, cancel, validate, checkpoint)
 
 
-def conduct(group, topic, client, emit, cancel, validate):
+def conduct(group, topic, client, emit, cancel, validate, checkpoint=None):
     if not 3 <= len(group) <= 4:
         raise direct.Stop("selection_minimum")
     if any(a["mode"] != "auto" for a in group):
@@ -136,6 +138,12 @@ def conduct(group, topic, client, emit, cancel, validate):
         # Keep order independent of both completion time and roster order.
         return dict(sorted(outputs.items()))
 
+    # Only the owner's desktop keeps partial stages. Never send drafts to a
+    # different question or expose individual incomplete ballots.
+    def save(**fields):
+        if checkpoint:
+            checkpoint({"event": "checkpoint", **fields})
+
     rounds = []
     runoff = []
 
@@ -156,21 +164,25 @@ def conduct(group, topic, client, emit, cancel, validate):
             reasons.append({"answer": key, "text": ballot["reason"]})
         reasons.sort(key=lambda r: (r["answer"], r["text"]))
         rounds.append({"counts": counts, "reasons": reasons})
+        save(rounds=rounds.copy())
         emit({"event": "tally", "counts": counts})
         return next((k for k, n in counts.items() if n * 2 > len(group)), None)
 
     emit({"event": "start", "roles": {s: a["name"] for s, a in roles.items()}})
     with concurrent.futures.ThreadPoolExecutor(len(group)) as pool:
         drafts = step("draft", lambda _: {})
+        save(drafts=drafts)
         reviews = step(
             "review",
             lambda me: {"choices": {k: v for k, v in drafts.items() if k != me}},
         )
         feedback = {k: sorted(r[k] for r in reviews.values() if k in r) for k in drafts}
+        save(feedback=feedback)
         debate = step(
             "debate",
             lambda me: {"own": me, "answers": drafts, "feedback": feedback[me]},
         )
+        save(debate=debate)
         answers = step(
             "revise",
             lambda me: {
@@ -180,6 +192,7 @@ def conduct(group, topic, client, emit, cancel, validate):
                 "discussion": debate,
             },
         )
+        save(answers=answers)
         winner = vote(answers)
         if not winner:
             counts = rounds[0]["counts"]
@@ -187,12 +200,14 @@ def conduct(group, topic, client, emit, cancel, validate):
             finalists = {k: v for k, v in answers.items() if counts[k] >= cutoff}
             comments = step("runoff", lambda _: {"finalists": finalists})
             runoff = list(comments.values())
+            save(runoff=runoff)
             winner = vote(finalists, runoff)
         check()
     return {
         "event": "end",
         "reason": "closed",
         "winner": winner,
+        "drafts": drafts,
         "answers": answers,
         "rounds": rounds,
         "feedback": feedback,

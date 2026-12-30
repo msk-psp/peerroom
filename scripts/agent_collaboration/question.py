@@ -49,7 +49,8 @@ def dispatch(root, request, client, emit, cancel):
         if not saved["installed"]:
             raise direct.Stop("missing_client")
         names.append(saved["name"])
-    run = selection.select if request["mode"] == "select" else swarm.discuss
+    select = request["mode"] == "select"
+    run = selection.select if select else swarm.discuss
     return run(
         root,
         names,
@@ -58,6 +59,7 @@ def dispatch(root, request, client, emit, cancel):
         emit,
         cancel=cancel,
         expected=request["members"],
+        **({"checkpoint": emit} if select else {}),
     )
 
 

@@ -16,14 +16,14 @@ struct QuestionMember: Codable, Identifiable, Equatable {
     }
 }
 
-struct QuestionEvent: Decodable {
-    struct Reason: Decodable { let answer, text: String }
-    struct Ballot: Decodable { let counts: [String: Int], reasons: [Reason] }
+struct QuestionEvent: Codable {
+    struct Reason: Codable { let answer, text: String }
+    struct Ballot: Codable { let counts: [String: Int], reasons: [Reason] }
     let event: String
     var profiles: [QuestionMember]?
     var phase, side, from, text, line, reason, winner: String?
     var ready, waiting, checked: [String]?
-    var results, answers, debate, errors: [String: String]?
+    var results, drafts, answers, debate, errors: [String: String]?
     var feedback: [String: [String]]?
     var runoff: [String]?
     var rounds: [Ballot]?
@@ -87,6 +87,10 @@ final class QuestionSession: ObservableObject {
     @Published var posts: [QuestionEvent] = []
     @Published var progress = ""
     @Published var result: QuestionEvent?
+    @Published private(set) var recordID: UUID?
+    @Published private(set) var saveFailed = false
+    private var partial: QuestionEvent?
+    let archive: QuestionArchive
     private var process: Process?
     private let home: URL
     private let engine: URL?
@@ -94,6 +98,7 @@ final class QuestionSession: ObservableObject {
     init(home: URL = FileManager.default.homeDirectoryForCurrentUser,
          engine: URL? = Bundle.main.url(forResource: "questions", withExtension: "pyz")) {
         self.home = home
+        self.archive = QuestionArchive(home: home)
         self.engine = engine
     }
 
@@ -121,19 +126,54 @@ final class QuestionSession: ObservableObject {
         Task { await execute(.init(action: "profiles")) }
     }
 
+    var record: QuestionRecord? {
+        guard let recordID, let started else { return nil }
+        return QuestionRecord(
+            id: recordID, started: started, elapsed: running ? max(0, Int(-started.timeIntervalSinceNow)) : elapsed,
+            topic: trimmed, members: picked.map(\.name), select: select, phase: phase, posts: posts,
+            output: result ?? partial, error: error)
+    }
+
+    func save() {
+        guard let record else { return }
+        do {
+            try archive.save(record)
+            saveFailed = false
+        } catch { saveFailed = true }
+    }
+
+    func delete(_ id: UUID) throws {
+        guard recordID != id || !running else { throw CocoaError(.fileWriteNoPermission) }
+        try archive.delete(id)
+        if recordID == id { reset(clear: true, reload: false) }
+    }
+
     func ask() {
         guard valid else { return }
         running = true
         started = Date()
         phase = "start"
         error = nil
+        recordID = UUID()
+        save()
+        guard !saveFailed else {
+            running = false
+            started = nil
+            recordID = nil
+            error = "기록을 저장할 수 없어 질문을 보내지 않았습니다. 이 Mac의 저장 공간과 권한을 확인하세요."
+            return
+        }
         let input = QuestionEngine.Request(action: "ask", mode: select ? "select" : "free",
                                            topic: trimmed, members: picked.map(\.reference))
         Task { await execute(input) }
     }
 
-    func reset(clear: Bool) {
+    func reset(clear: Bool, reload: Bool = true) {
         guard !running else { return }
+        recordID = nil
+        saveFailed = false
+        partial = nil
+        error = nil
         if clear { topic = "" }
         started = nil
         result = nil
@@ -143,7 +183,7 @@ final class QuestionSession: ObservableObject {
         checked = []
         posts = []
         progress = ""
-        load()
+        if reload { load() }
     }
 
     func stop() {
@@ -156,6 +196,7 @@ final class QuestionSession: ObservableObject {
         defer {
             if let started { elapsed = Int(-started.timeIntervalSinceNow) }
             if stopping { result = nil; error = "중단했습니다. 최종 결과를 확정하지 않았습니다." }
+            if request.action == "ask" { save() }
             process = nil
             running = false
             stopping = false
@@ -201,6 +242,15 @@ final class QuestionSession: ObservableObject {
             waiting = Set(event.waiting ?? [])
         case "ready": if let side = event.side { ready.insert(side) }
         case "failed": failed = event.side
+        case "checkpoint":
+            var snapshot = partial ?? QuestionEvent(event: "checkpoint")
+            snapshot.drafts = event.drafts ?? snapshot.drafts
+            snapshot.feedback = event.feedback ?? snapshot.feedback
+            snapshot.debate = event.debate ?? snapshot.debate
+            snapshot.answers = event.answers ?? snapshot.answers
+            snapshot.rounds = event.rounds ?? snapshot.rounds
+            snapshot.runoff = event.runoff ?? snapshot.runoff
+            partial = snapshot
         case "post": posts.append(event)
         case "progress": progress = event.line ?? ""
         case "tally": progress = "투표 집계  ·  " + Self.tally(event.counts ?? [:])
@@ -211,6 +261,7 @@ final class QuestionSession: ObservableObject {
             error = Self.message(cause?.value ?? event.reason ?? "")
         default: break
         }
+        if ["phase", "live", "checkpoint", "post", "end", "error"].contains(event.event) { save() }
     }
 
     static func tally(_ counts: [String: Int]) -> String {
@@ -233,11 +284,6 @@ final class QuestionSession: ObservableObject {
         case "no_discussion", "early_exit": return "서로 발언을 주고받지 못했습니다. agent_peer MCP 연결을 확인하세요."
         default: return "응답을 끝까지 받지 못했습니다. 모델 CLI와 Peer 연결 상태를 확인하세요."
         }
-    }
-
-    func name(_ side: String) -> String {
-        guard let n = Int(side.dropFirst()), picked.indices.contains(n - 1) else { return "참여자" }
-        return picked[n - 1].name
     }
 
     func status(_ side: String) -> String {
@@ -278,7 +324,23 @@ struct QuestionView: View {
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    if session.started == nil { composer } else { activity }
+                    if session.started == nil {
+                        composer
+                    } else if let record = session.record {
+                        Text(verbatim: record.topic).font(.headline).textSelection(.enabled)
+                        timeline
+                        if session.saveFailed {
+                            HStack {
+                                Label("최신 내용이 저장되지 않았습니다.", systemImage: "exclamationmark.triangle")
+                                    .foregroundStyle(.orange)
+                                Button("저장 다시 시도") { session.save() }
+                            }
+                        } else if !session.running {
+                            Label("그룹 질문 기록에 저장됨", systemImage: "checkmark.circle")
+                                .font(.callout).foregroundStyle(.secondary)
+                        }
+                        QuestionTranscript(record: record, live: session.running)
+                    }
                     if let error = session.error {
                         Label(error, systemImage: "exclamationmark.circle").foregroundStyle(.orange)
                     }
@@ -380,7 +442,7 @@ struct QuestionView: View {
                 .keyboardShortcut(.return, modifiers: [.command]).controlSize(.large)
                 .buttonStyle(.borderedProminent).tint(tint).disabled(!session.valid)
         }
-        Text("질문과 결과는 이 화면에서만 볼 수 있습니다. 새 질문을 열거나 앱을 종료하면 사라집니다.")
+        Label("질문과 결과는 직접 삭제할 때까지 이 Mac의 ‘그룹 질문 기록’에 보관합니다.", systemImage: "lock")
             .font(.caption).foregroundStyle(.secondary)
     }
 
@@ -440,6 +502,13 @@ struct QuestionView: View {
         }.padding(15).background(tint.opacity(0.065), in: RoundedRectangle(cornerRadius: 13))
     }
 
+}
+
+struct QuestionTranscript: View {
+    let record: QuestionRecord
+    var live = false
+    private var tint: Color { record.select ? .teal : .indigo }
+
     @ViewBuilder private func answer(_ title: String, _ text: String) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(verbatim: title).font(.headline).foregroundStyle(tint)
@@ -451,8 +520,8 @@ struct QuestionView: View {
         let answers = result.answers ?? [:]
         if let winner = result.winner, let value = answers[winner] {
             let votes = result.rounds?.last?.counts[winner] ?? 0
-            answer("선정 답변 \(winner)  ·  \(votes)/\(session.picked.count)표", value)
-        } else {
+            answer("선정 답변 \(winner)  ·  \(votes)/\(record.members.count)표", value)
+        } else if record.complete {
             Text("결선에서도 과반에 도달한 답변이 없습니다. 후보별 답변과 이견을 비교해 보세요.")
         }
         ForEach(Array((result.rounds ?? []).enumerated()), id: \.offset) { index, round in
@@ -474,13 +543,15 @@ struct QuestionView: View {
                 }
             }
         }
-        ForEach(answers.keys.sorted(), id: \.self) { key in
+        let candidates = result.drafts ?? answers
+        ForEach(candidates.keys.sorted(), id: \.self) { key in
             Divider()
-            if key != result.winner { answer("답변 " + key, answers[key] ?? "") }
-            DisclosureGroup("답변 \(key) 평가와 반론") {
+            if key != result.winner, let revised = answers[key] { answer("답변 " + key, revised) }
+            DisclosureGroup("답변 \(key) · 초안과 평가, 반론") {
                 VStack(alignment: .leading, spacing: 8) {
-                    ForEach(Array((result.feedback?[key] ?? []).enumerated()), id: \.offset) { _, value in
-                        Text(verbatim: value).textSelection(.enabled)
+                    if let draft = result.drafts?[key] { answer("독립 답변", draft) }
+                    ForEach(Array((result.feedback?[key] ?? []).enumerated()), id: \.offset) { i, value in
+                        answer("평가 \(i + 1)", value)
                     }
                     if let value = result.debate?[key] { answer("반론", value) }
                 }.padding(.vertical, 8)
@@ -488,23 +559,21 @@ struct QuestionView: View {
         }
     }
 
-    @ViewBuilder private var activity: some View {
-        Text(verbatim: session.trimmed).font(.headline).lineLimit(4).textSelection(.enabled)
-        timeline
-        if let result = session.result {
-            if session.select { selection(result) }
+    @ViewBuilder var body: some View {
+        if let result = record.output, !live || record.complete {
+            if record.select { selection(result) }
             else {
                 ForEach((result.results ?? [:]).keys.sorted(), id: \.self) { key in
-                    answer((key == "p1" ? "종합  ·  " : "개별 의견  ·  ") + session.name(key), result.results?[key] ?? "")
+                    answer((key == "p1" ? "종합  ·  " : "개별 의견  ·  ") + record.name(key), result.results?[key] ?? "")
                 }
             }
         }
-        if !session.posts.isEmpty {
+        if !record.posts.isEmpty {
             Divider()
             Text("토론 기록").font(.headline)
-            ForEach(session.posts.indices, id: \.self) { i in
-                let post = session.posts[i]
-                answer("\(i + 1)   " + session.name(post.from ?? ""), post.text ?? "")
+            ForEach(record.posts.indices, id: \.self) { i in
+                let post = record.posts[i]
+                answer("\(i + 1)   " + record.name(post.from ?? ""), post.text ?? "")
             }
         }
     }

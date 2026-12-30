@@ -463,7 +463,7 @@ struct Conversations: View {
                     Label("시스템 설정에서 Peer Room 알림 허용", systemImage: "bell.slash")
                 }
                 Spacer()
-                RoomPicker(title: "새 대화 보관", selection: Binding(get: { days }, set: { value in
+                RoomPicker(title: "새 1:1 대화 보관", selection: Binding(get: { days }, set: { value in
                     do {
                         try ExchangeStore.setRetention(value)
                         days = value

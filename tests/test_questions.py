@@ -296,7 +296,7 @@ def test_mac_question_view_model_and_embedded_engine(tmp_path):
                 profile=dict(
                     name=name,
                     specialty="test",
-                    persona="test",
+                    persona="private-persona-do-not-store",
                     color="iris",
                     provider="codex",
                     mode="auto",
@@ -318,7 +318,7 @@ sys.path.insert(0, str(Path.home() / 'questions.pyz'))
 from peer import direct
 job = json.loads(sys.stdin.read().splitlines()[-1])
 answer = "sample"
-if job['topic'] == 'stop':
+if job['topic'] == 'stop' and job.get('stage') == 'review':
     time.sleep(20)
 if 'stage' not in job:
     link = os.environ['AGENT_PEER_LINK']
@@ -330,8 +330,9 @@ if 'stage' not in job:
         status = send(finish=True)
 elif job['stage'] == 'review':
     answer = json.dumps(dict.fromkeys(job['choices'], 'check'))
-elif job['stage'] == 'vote':
-    answer = json.dumps(dict(choice=next(iter(job['choices'])), reason='clear'))
+elif job['stage'] in ('vote', 'revote'):
+    choice = '-' if job['topic'] == '결선' else next(iter(job['choices']))
+    answer = json.dumps(dict(choice=choice, reason='clear'))
 print(json.dumps(dict(type='item.completed', item=dict(type='agent_message', text=answer))))
 print(json.dumps(dict(type='turn.completed')))
 """
@@ -344,6 +345,7 @@ print(json.dumps(dict(type='turn.completed')))
             "/usr/bin/swiftc",
             "-parse-as-library",
             Path(question.__file__).parent / "peer/Questions.swift",
+            Path(question.__file__).parent / "peer/QuestionHistory.swift",
             test,
             "-o",
             exe,
@@ -354,3 +356,41 @@ print(json.dumps(dict(type='turn.completed')))
     out = subprocess.run([exe, tmp_path], capture_output=True, timeout=45, text=True)
     assert out.returncode == 0, out.stderr[:1500]
     assert "question checks passed" in out.stdout
+    history = root / "room-questions.sqlite3"
+    assert history.stat().st_mode & 0o777 == 0o600
+    raw = history.read_bytes()
+    assert b"private-persona-do-not-store" not in raw
+    for profile in book.items.values():
+        assert profile["id"].encode() not in raw
+        assert profile["revision"].encode() not in raw
+    (tmp_path / "questions.pyz").unlink()
+    (root / "personas.json").unlink()
+    fake.unlink()
+    out = subprocess.run(
+        [exe, tmp_path, "reopen"], capture_output=True, timeout=10, text=True
+    )
+    assert out.returncode == 0, out.stderr[:1500]
+    assert "history checks passed" in out.stdout
+    import sqlite3
+
+    with sqlite3.connect(history) as db:
+        assert db.execute("SELECT count(*) FROM questions").fetchone() == (3,)
+        assert db.execute(
+            "SELECT count(*) FROM questions WHERE selected=0"
+        ).fetchone() == (0,)
+
+    def rejected():
+        out = subprocess.run(
+            [exe, tmp_path, "unsafe"], capture_output=True, timeout=10, text=True
+        )
+        assert out.returncode == 0 and "unsafe history rejected" in out.stdout
+
+    history.chmod(0o644)
+    rejected()
+    history.chmod(0o600)
+    target = history.rename(tmp_path / "saved")
+    history.symlink_to(target)
+    rejected()
+    history.unlink()
+    os.link(target, history)
+    rejected()

@@ -22,7 +22,7 @@ ROOT = Path.home() / ".local/state/agent-peer-p2p"
 APPS = Path.home() / "Applications"
 APP = APPS / (NAME + ".app")
 PROGRAM = "Applications/Peer Room Link.app/Contents/Resources/peer-link.pyz"
-SWIFT = ("PeerRoom.swift", "Conversations.swift", "Alerts.swift", "Sharing.swift", "Updates.swift", "Questions.swift")
+SWIFT = ("PeerRoom.swift", "Conversations.swift", "Alerts.swift", "Sharing.swift", "Updates.swift", "Questions.swift", "QuestionHistory.swift")
 CLIENT = ("direct", "native", "p2p", "pairing", "personas", "journal", "participation")
 PYTHON = ("__main__.py", "peer/__init__.py") + tuple(
     "peer/" + name + ".py" for name in CLIENT
@@ -263,7 +263,7 @@ def build(stage, work):
                 "CFBundleName": NAME,
                 "CFBundleExecutable": binary.name,
                 "CFBundlePackageType": "APPL",
-                "CFBundleVersion": "8",
+                "CFBundleVersion": "9",
                 "PeerPython": sys.executable,
                 "CFBundleShortVersionString": package_version(SOURCE / "src/peer"),
                 "LSMinimumSystemVersion": "14.0",
