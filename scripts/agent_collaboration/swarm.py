@@ -61,14 +61,16 @@ def updates(run, offset, emit):
     return len(progress)
 
 
-def discuss(root, names, topic, client, emit, *, improve=False, expected=None):
+def discuss(
+    root, names, topic, client, emit, *, improve=False, expected=None, cancel=None
+):
     group = participants(root, names)
     if expected is not None and [personas.reference(a) for a in group] != expected:
         raise direct.Stop("settings_changed")
     info, extra = gui.profile_assignment(group, topic, False)
     policies = info["policies"]
     providers = {k: p["provider"] for k, p in policies.items()}
-    cancel = threading.Event()
+    cancel = cancel or threading.Event()
     errors, results = {}, {}
 
     def work(side):
@@ -105,6 +107,7 @@ def discuss(root, names, topic, client, emit, *, improve=False, expected=None):
                 "roles": {k: p["role"] for k, p in policies.items()},
             }
         )
+        previous = None
         offset = 0
         with concurrent.futures.ThreadPoolExecutor(len(group)) as pool:
             try:
@@ -130,7 +133,17 @@ def discuss(root, names, topic, client, emit, *, improve=False, expected=None):
                             errors[side] = str(exc)
                         except Exception:  # noqa: BLE001 -- never echo private client inputs
                             errors[side] = "client_failed"
-                    if errors and run["status"] == "open":
+                    live = {
+                        "event": "live",
+                        "phase": "summary" if run["status"] == "closed" else "free",
+                        "waiting": run["finished_by"],
+                        "ready": sorted(results),
+                        "checked": [s for s, n in run["checks"].items() if n],
+                    }
+                    if live != previous:
+                        emit(live)
+                        previous = live
+                    if (errors or cancel.is_set()) and run["status"] == "open":
                         direct.end(root, room, "interrupted")
                         cancel.set()
                     if run["status"] not in ("open", "closed"):
@@ -163,13 +176,16 @@ def main(args, client):
     def emit(event):
         print(json.dumps(event, ensure_ascii=False), flush=True)
 
-    end = discuss(
-        direct.ROOT,
-        args.names,
-        sys.stdin.read(2001),
-        client,
-        emit,
-        improve=args.improve,
-    )
+    topic = sys.stdin.read(2001)
+    if args.mode == "select":
+        from . import selection
+
+        if args.improve:
+            raise direct.Stop("invalid_mode")
+        end = selection.select(direct.ROOT, args.names, topic, client, emit)
+    else:
+        end = discuss(
+            direct.ROOT, args.names, topic, client, emit, improve=args.improve
+        )
     emit(end)
     return 0 if end["reason"] == "closed" else 2

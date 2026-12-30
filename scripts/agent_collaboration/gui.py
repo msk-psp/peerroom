@@ -292,6 +292,7 @@ class Studio:
                 if (
                     state["status"] != "closed"
                     or not old.get("finished")
+                    or old.get("selection")
                     or old.get("agents") != info["agents"]
                 ):
                     raise direct.Stop("invalid_parent")
@@ -313,11 +314,27 @@ class Studio:
         with self.guard:
             if self.active or self.closing:
                 raise direct.Stop("busy")
+            select = isinstance(data, dict) and data.get("mode") == "select"
+            if select:
+                if (
+                    data.get("kind") not in ("agents", "swarm")
+                    or data.get("previous") is not None
+                ):
+                    raise direct.Stop("invalid_assignment")
+                data = {k: v for k, v in data.items() if k != "mode"}
             if isinstance(data, dict) and data.get("kind") == "agents":
                 info, extra = self._agent_group(data)
             else:
                 info, extra = assignment(data), {}
             policies = info["policies"]
+            if select:
+                if len(policies) < 3:
+                    raise direct.Stop("selection_minimum")
+                if any(
+                    p["mode"] != "auto" or not p["start"] for p in policies.values()
+                ):
+                    raise direct.Stop("review_required")
+                info["selection"] = {"phase": "start", "ready": []}
             providers = {side: p.get("provider", side) for side, p in policies.items()}
             if not all(self.clients[provider] for provider in providers.values()):
                 raise direct.Stop("missing_client")
@@ -332,6 +349,9 @@ class Studio:
                     KEEP if data["keep"] else direct.TTL
                 )
                 state["studio"] = info
+                if select:
+                    # No MCP capability is issued for private review clients.
+                    state["codes"] = {}
             (self.index / room).touch(mode=0o600, exist_ok=False)
             self.ids.add(room)
             cancel = threading.Event()
@@ -350,10 +370,77 @@ class Studio:
                 )
                 for side in policies
             ]
+            if select:
+                threads = [
+                    threading.Thread(target=self._selection, args=(room, info, cancel))
+                ]
             self.active = Running(room, cancel, threads, set(policies))
             for thread in threads:
                 thread.start()
             return {"room": room}
+
+    def _selection(self, room, info, cancel):
+        from . import selection
+
+        failed = "p1"
+        result = error = None
+
+        def emit(event):
+            nonlocal failed
+            with self.guard, direct.locked(self.root, room) as state:
+                if "studio" not in state or (
+                    cancel.is_set() and event["event"] != "failed"
+                ):
+                    raise direct.Stop("cancelled")
+                progress = state["studio"]["selection"]
+                if event["event"] == "phase":
+                    progress.update(phase=event["phase"], ready=[])
+                elif event["event"] == "ready":
+                    progress["ready"].append(event["side"])
+                elif event["event"] == "failed":
+                    failed = event["side"]
+                elif event["event"] == "tally":
+                    progress["counts"] = event["counts"]
+
+        try:
+            roles = [p["role"] for p in info["policies"].values()]
+            topic = info["jobs"]["p1"]["topic"]
+            if "agents" in info:
+                result = selection.select(
+                    self.root,
+                    roles,
+                    topic,
+                    self.client,
+                    emit,
+                    expected=info["agents"],
+                    cancel=cancel,
+                )
+            else:
+                group = [
+                    dict(p, name=p["role"], specialty=p["role"], persona="")
+                    for p in info["policies"].values()
+                ]
+                result = selection.conduct(
+                    group, topic, self.client, emit, cancel, lambda: None
+                )
+        except direct.Stop as exc:
+            error = str(exc)
+        except Exception:
+            error = "client_failed"
+        finally:
+            with self.guard:
+                self.active = None
+                if room in self.ids:
+                    with direct.locked(self.root, room) as state:
+                        saved = state.get("studio")
+                        if saved:
+                            saved["finished"] = int(time.time())
+                            if result is None or cancel.is_set():
+                                saved["errors"][failed] = error or "cancelled"
+                                direct.close(state, "interrupted")
+                            else:
+                                saved["selection"]["result"] = result
+                                direct.close(state, "closed")
 
     def _work(self, room, side, job, policy, link, cancel):
         error = None
@@ -462,6 +549,7 @@ class Studio:
                                     "created",
                                     "until",
                                     "checks",
+                                    "idle",
                                     "pending",
                                 )
                             },

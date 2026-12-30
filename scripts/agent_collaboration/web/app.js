@@ -1,4 +1,4 @@
-import { agentViews, avatar } from './agents.mjs';
+import { agentViews, avatar, methodField, selectionBlock, selectionHint } from './agents.mjs';
 import { requestRegistration, resumeBrowser } from './browser-auth.mjs';
 import { escapeText, renderMarkdown } from './markdown.mjs';
 const $ = (s) => document.querySelector(s);
@@ -72,6 +72,12 @@ const examples = [
   ],
 ];
 const errors = {
+  selection_minimum: '상호 평가·선정에는 최소 세 명이 필요합니다.',
+  existing_session: '이미 사용 중인 프로필이 있습니다.',
+  review_required: '선제 발언과 자동 전송을 허용한 참여자만 평가할 수 있습니다.',
+  invalid_review: '다른 답변에 대한 평가를 모두 받지 못했습니다.',
+  invalid_vote: '유효하지 않은 표가 있어 투표를 중단했습니다.',
+  invalid_revote: '유효하지 않은 표가 있어 결선을 중단했습니다.',
   invalid_agent: '이름, 전문 분야와 페르소나를 확인하세요. 실행 도구 변경은 새 에이전트로 가능합니다.',
   duplicate_agent: '같은 이름의 에이전트가 있습니다.',
   invalid_contacts: '참여자끼리 서로 토론을 허용했는지 확인하세요.',
@@ -127,6 +133,7 @@ function status(r) {
   if (r.status === 'repeated' || r.status === 'limit')
     return ['off', r.status === 'limit' ? '한도 도달' : '반복 중지'];
   if (Object.keys(r.pending).length) return ['warn', '승인 대기'];
+  if (r.selection?.result) return ['done', r.selection.result.winner ? '선정 완료' : '과반 미달'];
   if (r.finished) return ['done', '완료'];
   return ['live', r.status === 'closed' ? '결과 작성 중' : '진행 중'];
 }
@@ -525,9 +532,7 @@ function memberField(p, i) {
     <label class="field">에이전트<select name="provider" aria-label="참여자 ${
       i + 1
     } 실행 도구">${select}</select></label>
-    <label class="field">${
-      i === 0 ? '진행 및 종합 역할' : '참여 역할'
-    }<input type="text" maxlength="40" name="role" value="${escapeText(
+    <label class="field">참여 역할<input type="text" maxlength="40" name="role" value="${escapeText(
     p.role
   )}" placeholder="역할 입력" required></label>
     <label class="field">메시지 발신<select name="mode" aria-label="참여자 ${
@@ -564,23 +569,29 @@ function updateSwarm() {
   $('#audience').textContent = members
     .map((p, i) => (p.role || '역할 ' + (i + 1)) + ' (' + agents[p.provider] + ')')
     .join(' · ');
-  $('#start').disabled = !!state.active || !ready;
+  const select = $('#method').value === 'select';
+  const blocked = select && selectionBlock(members);
+  $('#workflow').textContent = select ? selectionHint :
+    '자유롭게 의견을 나눈 뒤 첫 참여자가 합의점과 이견을 정리합니다. 방 전체에서 최대 8건까지 발언합니다.';
+  $('#start').disabled = !!state.active || !ready || !!blocked;
   if ($('#start').disabled)
-    $('#start').textContent = state.active ? '기존 협업 진행 중' : 'CLI 설치 필요';
+    $('#start').textContent = state.active ? '기존 협업 진행 중' : blocked ? '참여자 확인' : 'CLI 설치 필요';
   else $('#start').innerHTML = '토론 시작 ' + icon('arrow');
   $('#member-count').textContent = members.length + ' / 4';
   $('#swarm-cost').textContent =
-    '새 세션 ' + members.length + '개 · 기본 10분 보관 · 실제 모델 사용량이 발생합니다.';
+    blocked || (select ? '기본 10분 보관 · 실제 모델 사용량이 발생합니다.' :
+      '새 세션 ' + members.length + '개 · 기본 10분 보관 · 실제 모델 사용량이 발생합니다.');
 }
 function composeSwarm(seed) {
   content.innerHTML =
     head(
       '새 협업',
-      '한 주제에 여러 역할이 참여해 의견을 나누고 첫 번째 참여자가 논의를 종합합니다.',
+      '한 질문에 참여할 역할과 진행 방식을 고르세요.',
       `<button class="secondary" data-action="topic">${icon('flask', 17)}예제 불러오기</button>`
     ) +
     kindTabs(true) +
     `<form id="swarm" autocomplete="off">
+      ${methodField(!!seed?.selection)}
       <div class="name">${editor(
         'topic',
         '토론 주제',
@@ -595,12 +606,12 @@ function composeSwarm(seed) {
           16
         )}에이전트 추가</button></div>
         <div id="members"></div>
-        <p class="hint">각자 독립적으로 대화를 이어가고 모두가 종료를 선택하면 첫 참여자가 합의점과 이견을 정리합니다. 방 전체에서 최대 8건까지 발언합니다.</p>
+        <p class="hint" id="workflow"></p>
       </section>
       <section class="scope-note">${icon(
         'group',
         18
-      )}<div><strong>모두에게 공유</strong><p id="audience"></p><p class="hint">주제와 역할, 전송된 발언은 참여자 전원이 읽을 수 있습니다. 최종 결과는 사용자만 봅니다. 개인 정보는 입력하지 마세요.</p></div></section>
+      )}<div><strong>모두에게 공유</strong><p id="audience"></p><p class="hint">질문과 공개 발언은 참여자 전원이 읽을 수 있습니다. 평가에서는 작성자 이름을 붙이지 않습니다. 최종 결과는 사용자만 봅니다. 개인 정보는 입력하지 마세요.</p></div></section>
       <div class="submit-row"><div><label class="remember"><input type="checkbox" name="keep">완료한 토론을 이 Mac에 7일 보관</label><p id="swarm-cost" class="hint"></p></div>
       <button class="primary" id="start" type="submit">토론 시작 ${icon('arrow')}</button></div>
     </form>`;
@@ -620,6 +631,7 @@ function composeSwarm(seed) {
     const f = ev.target.elements;
     mutate('start', {
       kind: 'swarm',
+      ...(f.method.value === 'select' ? { mode: 'select' } : {}),
       topic: f.topic.value.trim(),
       keep: f.keep.checked,
       members: memberData(),
@@ -654,7 +666,7 @@ function groupOverview(r) {
     <div class="participants">${eachRole(
       r,
       (s) => `<div class="participant">${roleIcon(r, s)}
-    <div><strong>${label(r, s)}</strong>${s === 'p1' ? '<span class="lead">종합</span>' : ''}
+    <div><strong>${label(r, s)}</strong>${!r.selection && s === 'p1' ? '<span class="lead">종합</span>' : ''}
     <small>${r.agents ? escapeText(r.policies[s].specialty) + ' · ' : ''}${
         agents[engine(r, s)]
       } · ${agentState(r, s)}</small></div></div>`
@@ -746,10 +758,12 @@ function agentState(r, s) {
   if (r.errors[s]) return '실행 실패';
   if (r.results[s]) return '작업 완료';
   if (r.finished) return '종료';
+  if (r.selection) return r.selection.ready.includes(s) ? '제출 완료 · 대기' : stages[r.selection.phase];
   if (r.pending[s]) return '승인 대기';
   if (r.status === 'closed') return '결과 작성 중';
   if (r.messages.some((m) => m.from === s && !m.received)) return '수신 대기';
-  return r.checks[s] ? '협업 중' : '작업 시작 중';
+  if (r.idle?.[s] && isGroup(r)) return '종료 제안 · 대기';
+  return r.checks[s] ? '의견 교환 중' : '답변 생성 중';
 }
 function approval(r, s, link) {
   const draft = r.pending[s];
@@ -861,6 +875,38 @@ function policy(r) {
     16
   )}업무 문장은 공유할 수 있습니다. 범위를 변경하려면 협업을 중단하고 새로 시작하세요.</p>`;
 }
+const stages = {
+  start: '참여자 확인 중', draft: '독립 답변 생성 중', review: '다른 답변 평가 중',
+  debate: '반론 작성 중', revise: '답변 수정 중', vote: '투표 중',
+  runoff: '결선 토론 중', revote: '결선 투표 중',
+};
+function selectionDetail(r) {
+  const { result, phase, ready } = r.selection;
+  if (!result) {
+    if (r.finished) return '';
+    return `<section class="card" role="status"><h2><i class="dot run"></i>
+      ${stages[phase]} · ${ready.length}/${ids(r).length}명 제출</h2><p>${selectionHint}</p></section>`;
+  }
+  const { winner, answers, rounds } = result;
+  const tally = rounds.map((round, i) =>
+    `<section class="card"><h3>${i ? '결선' : '1차'} 투표 · ${Object.entries(round.counts)
+      .map(([k, n]) => escapeText(k) + ' ' + n + '표').join(' · ')}</h3>
+      ${round.reasons.map(({ answer, text }) =>
+        `<p><strong>${answer === '-' ? '기권' : escapeText(answer)}</strong> · ${escapeText(text)}</p>`
+      ).join('')}</section>`
+  ).join('');
+  return `<section class="card"><h2>${winner
+    ? '선정 답변 ' + escapeText(winner) + ' · ' + rounds.at(-1).counts[winner] + '/' + ids(r).length + '표'
+    : '과반 미달 · 선정된 답변이 없습니다'}</h2>${winner ? body(answers[winner]) : ''}</section>`
+    + tally + (result.runoff?.length
+      ? '<details class="card"><summary>결선 토론</summary>' + result.runoff.map(body).join('') + '</details>'
+      : '') + Object.entries(answers).map(([k, value]) =>
+      `<article class="card">${winner === k ? '' : '<h3>답변 ' + escapeText(k) + '</h3>' + body(value)}
+      <details><summary>답변 ${escapeText(k)} 평가와 반론</summary>
+      ${result.feedback[k].map(body).join('')}<h4>반론</h4>${body(result.debate[k])}</details></article>`
+    ).join('');
+}
+
 function detail(r) {
   const done = !!r.finished,
     received = r.messages.filter((m) => m.received).length;
@@ -877,7 +923,7 @@ function detail(r) {
     showSource ? icon('eye', 16) + ' Markdown 보기' : icon('code', 16) + ' 원문 보기'
   }</button>`;
   const follow =
-    r.agents && done && r.status === 'closed'
+    r.agents && !r.selection && done && r.status === 'closed'
       ? `<button class="primary" data-action="follow-up">${icon('message', 16)}이어서 질문</button>`
       : '';
   const actions = done
@@ -896,6 +942,10 @@ function detail(r) {
   const issues = Object.entries(r.errors)
     .map(([s, e]) => `<p class="notice">${icon('alert', 16)}${label(r, s)} · ${explain(e)}</p>`)
     .join('');
+  if (r.selection) {
+    return head('상호 평가·선정' + badge(r), subtitle, display + actions)
+      + issues + groupOverview(r) + selectionDetail(r);
+  }
   const labels = {
     messages: ['message', isGroup(r) ? '토론' : '대화', r.messages.length],
     results: ['file', isGroup(r) ? '종합·의견' : '작업 결과', Object.keys(r.results).length],
@@ -1234,7 +1284,12 @@ function countdown() {
   const timer = $('#remaining'),
     r = room();
   if (!timer || !r) return;
-  const left = Math.max(0, 165 - Math.floor(Date.now() / 1000 - r.created));
+  const elapsed = Math.max(0, Math.floor(Date.now() / 1000 - r.created));
+  if (r.selection) {
+    timer.textContent = Math.floor(elapsed / 60) + '분 ' + pad(elapsed % 60) + '초 경과';
+    return;
+  }
+  const left = Math.max(0, 165 - elapsed);
   timer.textContent = '제한 시간까지 ' + pad(Math.floor(left / 60)) + ':' + pad(left % 60);
 }
 setInterval(countdown, 1000);

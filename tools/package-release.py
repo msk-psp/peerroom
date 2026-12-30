@@ -1,6 +1,7 @@
 """Build signed GitHub release assets on the maintainer's Mac."""
 
 import hashlib
+import io
 import os
 import plistlib
 import subprocess
@@ -14,6 +15,16 @@ SOURCE = ROOT / "scripts/agent_collaboration"
 APP = "Peer-Room-macOS-universal.zip"
 LINK = "Peer-Room-Link.zip"
 MANIFEST = "PeerRoom-update.json"
+
+
+def check_archive(archive):
+    for entry in archive.namelist():
+        data = archive.read(entry)
+        if any(p in data for p in (b"/Users/", b"/var/folders/", b"PRIVATE KEY-----")):
+            raise ValueError("Check release metadata in " + entry)
+        if entry.endswith(".pyz"):
+            with zipfile.ZipFile(io.BytesIO(data)) as nested:
+                check_archive(nested)
 
 
 def package(dist):
@@ -49,10 +60,7 @@ def package(dist):
         )
     for name in (APP, LINK):
         with zipfile.ZipFile(dist / name) as archive:
-            for entry in archive.namelist():
-                data = archive.read(entry)
-                if any(p in data for p in (b"/Users/", b"/var/folders/", b"PRIVATE KEY-----")):
-                    raise ValueError("Check release metadata in " + entry)
+            check_archive(archive)
     subprocess.run(
         ["/usr/bin/swift", "tools/sign-release.swift", version, dist],
         cwd=ROOT,

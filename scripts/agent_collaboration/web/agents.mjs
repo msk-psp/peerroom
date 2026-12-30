@@ -12,6 +12,23 @@ const modes = { auto: '자동 전송', review: '승인 후 전송', off: '1:1 �
 const ref = ({ id, revision }) => ({ id, revision });
 const equals = (a, b) => a && b && a.id === b.id && a.revision === b.revision;
 
+export function methodField(selected = false) {
+  return `<label class="field">진행 방식
+    <select id="method" name="method">
+      <option value="free">자유 토론 · 2~4명</option>
+      <option value="select" ${selected ? 'selected' : ''}>상호 평가·선정 · 3~4명</option>
+    </select></label>`;
+}
+
+export function selectionBlock(members) {
+  if (members.length < 3) return '상호 평가·선정에는 최소 세 명이 필요합니다.';
+  if (members.some((p) => !p.start || p.mode !== 'auto'))
+    return '선제 발언과 자동 전송을 허용한 참여자만 평가할 수 있습니다.';
+  return '';
+}
+export const selectionHint =
+  '독립 답변 → 익명 평가 → 반론 → 수정 → 투표 · 본인 답 제외 · 과반 미달 시 결선 1회 · 1인당 모델 5~7회 호출';
+
 export function avatar(agent) {
   return `<span aria-hidden="true" class="portrait tone-${esc(agent.color)}">${esc(
     Array.from(agent.name || agent.role || '?')[0]
@@ -77,6 +94,7 @@ export function agentViews({
         <div class="row"><h2>${
           previous ? '이어서 토론하기' : '에이전트끼리 토론하기'
         }</h2><span class="badge live" id="picked-count"></span></div>
+        ${previous ? '' : methodField(seed?.selection)}
         <p class="hint" id="group-scope"></p>
         <div id="picked"></div>
         ${editor(
@@ -87,15 +105,17 @@ export function agentViews({
           3,
           2000
         )}
-        <p class="hint">이름, 전문 분야, 주제와 전송한 발언을 참여자 전원이 읽습니다. 1:1 기록은 공유하지 않습니다.</p>
+        <p class="hint" id="exposure"></p>
         <div class="submit-row"><div><label class="remember"><input type="checkbox" name="keep">완료한 토론을 이 Mac에 7일 보관</label><p id="group-status" class="hint"></p></div>
         <button type="submit" class="primary" id="start">토론 시작 ${icon('arrow')}</button></div>
       </form>`;
+    $('#method')?.addEventListener('change', updateGallery);
     $('#group-chat').addEventListener('submit', (e) => {
       e.preventDefault();
       const f = e.target.elements;
       mutate('start', {
         kind: 'agents',
+        ...(f.method?.value === 'select' ? { mode: 'select' } : {}),
         members: picked,
         topic: f.topic.value.trim(),
         keep: f.keep.checked,
@@ -120,7 +140,11 @@ export function agentViews({
     const prior = state().rooms.find((r) => r.id === previous);
     const stale = picked.some((p, i) => !equals(p, members[i]));
     $('#picked-count').textContent = picked.length + ' / 4';
-    $('#group-scope').textContent = previous
+    const select = $('#method')?.value === 'select';
+    $('#exposure').textContent = select
+      ? '질문과 평가용 글을 함께 읽습니다. 작성자 이름과 1:1 기록은 붙이지 않습니다.'
+      : '이름, 전문 분야, 주제와 전송한 발언을 참여자 전원이 읽습니다. 1:1 기록은 공유하지 않습니다.';
+    $('#group-scope').textContent = select ? selectionHint : previous
       ? '이전 참여자에게 직전 주제와 공개 발언 ' +
         (prior?.messages.length || 0) +
         '건을 함께 보냅니다. 참여자를 바꾸려면 새 토론을 시작하세요.'
@@ -129,7 +153,7 @@ export function agentViews({
       (stale
         ? ''
         : members
-            .map((a, i) => `<span>${avatar(a)}${esc(a.name)}${i === 0 ? '<b>종합</b>' : ''}</span>`)
+            .map((a, i) => `<span>${avatar(a)}${esc(a.name)}${!select && i === 0 ? '<b>종합</b>' : ''}</span>`)
             .join('')) +
       (picked.length
         ? `<button type="button" class="link" data-action="agents">${
@@ -140,6 +164,7 @@ export function agentViews({
     if (state().active) reason = '진행 중인 대화가 끝나면 시작할 수 있습니다.';
     else if (stale) reason = explain('stale_agent');
     else if (previous && !prior) reason = explain('invalid_parent');
+    else if (select && selectionBlock(members)) reason = selectionBlock(members);
     else if (members.length < 2) reason = '토론에는 두 명 이상이 필요합니다.';
     else if (!members.some((a) => a.start)) reason = explain('no_initiator');
     else if (members.some((a) => !state().clients[a.provider])) reason = explain('missing_client');
@@ -152,7 +177,8 @@ export function agentViews({
       if (denied) reason = denied.name + '의 허용 상대 설정을 확인하세요.';
     }
     $('#group-status').textContent =
-      reason || '모두가 종료할 때까지 대화 · 방 전체 최대 8건 · 모델 사용량이 발생합니다.';
+      reason || (select ? '선택한 모델의 사용량이 발생합니다.' :
+        '모두가 종료할 때까지 대화 · 방 전체 최대 8건 · 모델 사용량이 발생합니다.');
     $('#start').disabled = !!reason;
   }
 
@@ -447,6 +473,7 @@ export function agentViews({
     } else if (action === 'follow-up' || (action === 'repeat' && room?.agents)) {
       navigate('agents', '', {
         agents: room.agents,
+        selection: !!room.selection,
         topic: action === 'repeat' ? room.jobs.p1.topic : '',
         previous: action === 'follow-up' ? room.id : null,
       });

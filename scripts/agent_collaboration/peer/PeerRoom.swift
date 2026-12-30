@@ -190,7 +190,7 @@ private struct Entry: View {
 }
 
 private enum RoomPage: Hashable {
-    case all, mine(String), colleague(String), team
+    case all, mine(String), colleague(String), team, question
 }
 
 private struct RosterSection<Rows: View>: View {
@@ -238,6 +238,7 @@ private struct RosterSection<Rows: View>: View {
 }
 
 private struct Lounge: View {
+    @StateObject private var question = QuestionSession()
     @State private var board: Board?
     @State private var page: RoomPage = .team
     @State private var directory = RoomDirectory()
@@ -358,6 +359,19 @@ private struct Lounge: View {
                         .background(.quaternary, in: Capsule()).help("설치된 Peer 버전")
                 }
             }.padding(.horizontal, 7).padding(.bottom, 6)
+            if Bundle.main.bundleIdentifier == "local.agent-peer.room" {
+                Button { page = .question } label: {
+                    HStack {
+                        Label(question.started == nil ? "새 질문" : "그룹 질문", systemImage: "square.and.pencil")
+                            .fontWeight(.semibold)
+                        Spacer()
+                        if question.running { ProgressView().controlSize(.mini) }
+                        if question.started != nil {
+                            Text(question.title).font(.caption).lineLimit(1).foregroundStyle(.secondary)
+                        }
+                    }
+                }.buttonStyle(RoomButtonStyle(kind: .row, selected: page == .question))
+            }
             Button { page = .all } label: {
                 HStack {
                     Label("모든 대화", systemImage: "bubble.left.and.bubble.right.fill")
@@ -413,7 +427,7 @@ private struct Lounge: View {
             }
             Spacer(minLength: 0)
             Divider()
-            UpdateButton()
+            UpdateButton().disabled(question.running)
             Label("이 Mac에서만 표시", systemImage: "lock")
                 .font(.caption).foregroundStyle(.secondary).padding(.leading, 7)
         }.font(.callout).padding(.vertical, 18).padding(.horizontal, 14)
@@ -452,7 +466,7 @@ private struct Lounge: View {
         case .colleague(let id):
             guard let group = directory.colleagues.first(where: { $0.id == id }) else { return nil }
             return ("연결된 동료 · " + group.title, Set(group.agents.map(\.id)))
-        case .team: return nil
+        case .team, .question: return nil
         }
     }
 
@@ -538,7 +552,9 @@ private struct Lounge: View {
         HStack(spacing: 0) {
             roster
             Divider()
-            if let scope = conversationScope {
+            if page == .question {
+                QuestionView(session: question)
+            } else if let scope = conversationScope {
                 Conversations(data: exchanges, directory: directory, title: scope.title,
                               ids: scope.ids, unreadable: exchangeError,
                               more: { historyLimit += 300; reload() }, refresh: reload, configure: configure)
@@ -569,6 +585,9 @@ private struct Lounge: View {
                      }
                  }
              }
+         }
+         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+             question.stop()
          }
          .onAppear(perform:reload).onReceive(timer) { _ in reload() }
          .onReceive(NotificationCenter.default.publisher(for: .peerReview)) { event in

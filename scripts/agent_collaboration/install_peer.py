@@ -12,7 +12,7 @@ from pathlib import Path
 MARK = b"local-agent-peer-v1"
 
 
-def install(dest):
+def install(dest, *, engine=False):
     if dest.is_symlink():
         raise ValueError("Refusing to replace a symlink")
     if dest.exists():
@@ -23,13 +23,16 @@ def install(dest):
                 raise ValueError("Existing command is unrelated")
     dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as f:
-        f.write(f"#!{sys.executable} -I\n".encode())
+        if not engine:
+            f.write(f"#!{sys.executable} -I\n".encode())
         with zipfile.ZipFile(f, "a", compression=zipfile.ZIP_DEFLATED) as archive:
             archive.comment = MARK
             archive.write(Path(__file__).with_name("__init__.py"), "peer/__init__.py")
             archive.writestr(
                 "__main__.py",
-                "from peer.connect import main\nraise SystemExit(main())\n",
+                "from peer.question import main\nraise SystemExit(main())\n"
+                if engine
+                else "from peer.connect import main\nraise SystemExit(main())\n",
             )
             for name in (
                 "connect.py",
@@ -43,6 +46,8 @@ def install(dest):
                 "participation.py",
                 "journal.py",
                 "swarm.py",
+                "selection.py",
+                "question.py",
                 "web/index.html",
                 "web/app.js",
                 "web/browser-auth.mjs",
@@ -52,7 +57,8 @@ def install(dest):
                 "web/vendor/marked.LICENSE.txt",
                 "web/style.css",
             ):
-                archive.write(Path(__file__).parent / name, "peer/" + name)
+                if not engine or not name.startswith("web/"):
+                    archive.write(Path(__file__).parent / name, "peer/" + name)
         os.fchmod(f.fileno(), 0o700)
     os.replace(f.name, dest)
 
@@ -177,7 +183,11 @@ if __name__ == "__main__":
         action="store_true",
         help="Remove only these skills and notices",
     )
+    group.add_argument("--room-engine", type=Path, help="Build the app question engine")
     args = parser.parse_args()
+    if args.room_engine:
+        install(args.room_engine, engine=True)
+        sys.exit(0)
     if args.p2p_client:
         export_client(args.p2p_client)
         print(args.p2p_client)
