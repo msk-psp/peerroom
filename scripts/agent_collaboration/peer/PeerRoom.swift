@@ -64,14 +64,21 @@ struct FollowButton: View {
 }
 
 private struct Member: Identifiable {
-    let id: String, name: String, role: String, engine: String, symbol: String
+    let id: String, defaultName: String, role: String, engine: String, symbol: String
     let color: Color
+    // Machine-specific labels stay outside the signed, replaceable app bundle.
+    private static let labels = UserDefaults.standard.dictionary(forKey: "PeerTeamDisplayNames") as? [String: String] ?? [:]
+    var name: String {
+        guard let value = Self.labels[id]?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !value.isEmpty, value.count <= 24, !value.contains(where: { $0.isNewline }) else { return defaultName }
+        return value
+    }
 }
 private let members = [
-    Member(id: "p1", name: "Planner", role: "기획", engine: "Codex", symbol: "safari.fill", color: .indigo),
-    Member(id: "p2", name: "Designer", role: "사용자 경험", engine: "Gemini", symbol: "moon.stars.fill", color: .purple),
-    Member(id: "p3", name: "Developer", role: "개발", engine: "Codex", symbol: "hammer.fill", color: .teal),
-    Member(id: "p4", name: "Reviewer", role: "검증", engine: "Codex", symbol: "checkmark.seal.fill", color: .pink)
+    Member(id: "p1", defaultName: "Planner", role: "기획", engine: "Codex", symbol: "safari.fill", color: .indigo),
+    Member(id: "p2", defaultName: "Designer", role: "사용자 경험", engine: "Gemini", symbol: "moon.stars.fill", color: .purple),
+    Member(id: "p3", defaultName: "Developer", role: "개발", engine: "Codex", symbol: "hammer.fill", color: .teal),
+    Member(id: "p4", defaultName: "Reviewer", role: "검증", engine: "Codex", symbol: "checkmark.seal.fill", color: .pink)
 ]
 
 private struct Event: Decodable {

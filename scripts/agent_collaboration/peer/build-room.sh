@@ -27,7 +27,7 @@ cat > "$bundle/Info.plist" <<EOF
 <key>CFBundleName</key><string>Peer Room</string>
 <key>CFBundleExecutable</key><string>PeerRoom</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>6</string>
+<key>CFBundleVersion</key><string>7</string>
 <key>CFBundleShortVersionString</key><string>$version</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>

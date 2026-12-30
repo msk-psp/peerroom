@@ -263,7 +263,7 @@ def build(stage, work):
                 "CFBundleName": NAME,
                 "CFBundleExecutable": binary.name,
                 "CFBundlePackageType": "APPL",
-                "CFBundleVersion": "6",
+                "CFBundleVersion": "7",
                 "PeerPython": sys.executable,
                 "CFBundleShortVersionString": package_version(SOURCE / "src/peer"),
                 "LSMinimumSystemVersion": "14.0",
