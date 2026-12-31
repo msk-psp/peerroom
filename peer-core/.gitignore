@@ -13,6 +13,7 @@
 /core/peer_bench
 /core/peer_settle
 /core/peer_project
+/core/peer_initiative
 /core/.blood/
 /runs/
 __pycache__/

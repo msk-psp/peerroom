@@ -1,0 +1,310 @@
+namespace peer_core
+
+// A wake-up has no topic, task, repository event or inbound conversation.
+@derive(std.Json)
+priv struct Recollection {
+    text: str
+    weight: u64
+    focus: str
+}
+
+@derive(std.Json)
+priv struct Cooperation {
+    name: str
+    answers: u64
+    focus: str
+}
+
+@derive(std.Json)
+priv struct Mind {
+    name: str
+    interest: str
+    notes: Vec<Recollection>
+    links: Vec<Cooperation> = []
+    task: str = ""
+    work: str = ""
+    next_at: u64 = 0
+    idle: u64 = 0
+}
+
+@derive(std.Json)
+priv struct Wake {
+    setup: Setup
+    previous: Vec<Mind>
+    now: u64
+    allowance: u64
+}
+
+@derive(std.Json)
+priv struct Idea {
+    task: str
+    reason: str
+    interest: str
+    minutes: u64
+}
+
+@derive(std.Json)
+priv struct Reflection {
+    result: Completion
+    ideas: Vec<Idea>
+    memory: str
+    weight: u64
+}
+
+@derive(std.Json)
+priv struct InitiativeJob {
+    ticket: u64
+    name: str
+    discovery: bool
+    may_start: bool
+    contacts: Vec<str>
+    history: Vec<Letter>
+    interest: str
+    last_task: str
+    work: str
+    recall: Vec<Recollection>
+    cooperation: Vec<Cooperation>
+}
+
+@derive(std.Json)
+priv struct InitiativeFrame {
+    status: str
+    calls: u64
+    next_at: u64
+    jobs: Vec<InitiativeJob>
+    letters: Vec<Letter>
+    saved: Vec<Mind>
+}
+
+priv struct Initiative {
+    room: Room
+    people: Vec<Mind>
+    now: u64
+    allowance: u64
+}
+
+priv fn short_focus(text: str) -> bool {
+    !text.trim().is_empty() && text.len() <= 120
+}
+
+priv fn valid_wake(input: Wake) -> bool {
+    if !valid(input.setup) || input.setup.members.len() != 3 || input.previous.len() != 3 ||
+        input.now == 0 || input.now > 253402300799999 - 7 * DAY_MS || input.allowance > input.setup.limit {
+        return false
+    }
+    for i in 0..3 {
+        let person = input.previous[i]
+        if person.name != input.setup.members[i].name || !short_focus(person.interest) ||
+            person.notes.len() > 8 || person.links.len() > 2 || person.idle > 4 ||
+            person.task.len() > 480 || person.work.len() > 1200 ||
+            person.next_at > 253402300799999 { return false }
+        for note in person.notes {
+            if !note_ok(note.text) || !short_focus(note.focus) ||
+                note.weight == 0 || note.weight > 5 { return false }
+        }
+        for j in 0..person.links.len() {
+            let link = person.links[j]
+            if link.name == person.name || !input.setup.members[i].contacts.contains(link.name) ||
+                link.answers == 0 || link.answers > 1000000 || !short_focus(link.focus) ||
+                (j > 0 && link.name == person.links[0].name) { return false }
+        }
+    }
+    true
+}
+
+// A small active set is separate from the immutable journal. Keep a slot for
+// the latest observation even when several old high-weight notes dominate.
+priv fn salience(p: Mind, i: u64) -> u64 {
+    let n = p.notes[i]
+    let relevant = n.focus == p.interest || n.text.contains(p.interest)
+    4 * n.weight + (if relevant { 6 } else { 0 }) + i
+}
+
+priv fn recall(p: Mind) -> Vec<Recollection> {
+    let out: Vec<Recollection> = []
+    if p.notes.is_empty() { return out }
+    let used: Vec<u64> = [p.notes.len() - 1]
+    out.push(p.notes[used[0]].clone())
+    while out.len() < 3 && out.len() < p.notes.len() {
+        let best = p.notes.len()
+        for i in 0..p.notes.len() {
+            if !used.contains(i) && (best == p.notes.len() || salience(p,i) >= salience(p,best)) {
+                best = i
+            }
+        }
+        used.push(best)
+        out.push(p.notes[best].clone())
+    }
+    out
+}
+
+priv fn learn(mut p: Mind, text: str, weight: u64) {
+    if text.is_empty() { return }
+    let drop = p.notes.len()
+    let score = weight
+    for i in 0..p.notes.len() {
+        if p.notes[i].text == text {
+            drop = i
+            if p.notes[i].weight > score { score = p.notes[i].weight }
+            break
+        }
+        if p.notes.len() == 8 && (drop == p.notes.len() || salience(p,i) < salience(p,drop)) {
+            drop = i
+        }
+    }
+    let keep: Vec<Recollection> = []
+    for i in 0..p.notes.len() {
+        if i != drop { keep.push(p.notes[i].clone()) }
+    }
+    keep.push(Recollection { text: text.clone(), weight: score, focus: p.interest.clone() })
+    p.notes = move keep
+}
+
+priv fn begin_initiative(input: Wake) -> Initiative {
+    Initiative {
+        room: open_room(input.setup.clone()), people: input.previous.clone(),
+        now: input.now, allowance: input.allowance
+    }
+}
+
+priv fn initiative_poll(mut run: Initiative) -> InitiativeFrame {
+    let jobs: Vec<InitiativeJob> = []
+    let status = "closed"
+    let next_at = run.people[0].next_at
+    for m in run.room.letters {
+        if m.needs_reply && m.answered_by == 0 { status = "unanswered" }
+    }
+    for i in 0..run.people.len() {
+        let p = run.people[i]
+        if p.next_at < next_at { next_at = p.next_at }
+        if run.room.desks[i].ticket != 0 { continue }
+        let discovery = p.next_at <= run.now
+        let incoming = false
+        for m in run.room.letters {
+            if m.to == p.name && m.read_in == 0 { incoming = true }
+        }
+        if !discovery && !incoming { continue }
+        if run.room.calls >= run.allowance {
+            status = "limit"
+            continue
+        }
+        let job = dispatch(mut run.room,i)
+        let links: Vec<Cooperation> = []
+        for link in p.links {
+            if job.contacts.contains(link.name) { links.push(link.clone()) }
+        }
+        jobs.push(InitiativeJob {
+            ticket: job.ticket, name: job.name.clone(), discovery: discovery,
+            may_start: job.may_start, contacts: job.contacts.clone(), history: job.history.clone(),
+            interest: p.interest.clone(), last_task: p.task.clone(), work: p.work.clone(),
+            recall: recall(p), cooperation: move links
+        })
+    }
+    for desk in run.room.desks {
+        if desk.ticket != 0 { status = "running" }
+    }
+    InitiativeFrame {
+        status: move status, calls: run.room.calls, next_at: next_at, jobs: move jobs,
+        letters: run.room.letters.clone(), saved: run.people.clone()
+    }
+}
+
+// Count only the first linked answer to a request, and only once its
+// recipient has successfully processed it. No reputation crosses profiles.
+priv fn credit(mut p: Mind, author: str) {
+    for i in 0..p.links.len() {
+        if p.links[i].name == author {
+            if p.links[i].answers < 1000000 { p.links[i].answers += 1 }
+            p.links[i].focus = p.interest.clone()
+            return
+        }
+    }
+    p.links.push(Cooperation { name: author.clone(), answers: 1, focus: p.interest.clone() })
+}
+
+priv fn review_idea(p: Mind, response: Reflection, now: u64) -> str {
+    if p.next_at > now {
+        if !response.ideas.is_empty() { return "mail_cannot_replan" }
+        return ""
+    }
+    if response.ideas.len() != 1 { return "missing_choice" }
+    let idea = response.ideas[0]
+    if !short_focus(idea.interest) || !note_ok(idea.reason) ||
+        idea.minutes < 15 || idea.minutes > 10080 { return "invalid_choice" }
+    if idea.task.is_empty() {
+        if !response.result.mail.is_empty() { return "idle_mail" }
+    } else if !note_ok(idea.task) { return "invalid_choice" }
+    ""
+}
+
+priv fn plan_wake(mut p: Mind, idea: Idea, now: u64) {
+    p.interest = idea.interest.clone()
+    let delay = idea.minutes
+    if idea.task.is_empty() {
+        if p.idle < 4 { p.idle += 1 }
+        let minimum: u64 = 90
+        for _ in 0..p.idle { minimum *= 2 }
+        if delay < minimum { delay = minimum }
+    } else {
+        p.idle = 0
+        p.task = idea.task.clone()
+    }
+    p.next_at = now + delay * 60000
+}
+
+priv fn reflect(mut run: Initiative, response: Reflection) -> str {
+    let r = response.result
+    if !r.done || r.ticket == 0 || response.weight < 1 || response.weight > 5 ||
+        (!response.memory.is_empty() && !note_ok(response.memory)) { return "invalid_reflection" }
+    for i in 0..run.people.len() {
+        if run.room.desks[i].ticket != r.ticket { continue }
+        let p = run.people[i]
+        let invalid = review_idea(p,response,run.now)
+        if !invalid.is_empty() { return invalid }
+        for draft in r.mail {
+            if !response.memory.is_empty() && draft.text.contains(response.memory) { return "private_note" }
+            for note in p.notes {
+                if draft.text.contains(note.text) { return "private_note" }
+            }
+            for m in run.room.letters {
+                if m.to == p.name && m.author != draft.to && draft.text.contains(m.text) {
+                    return "private_mail"
+                }
+            }
+        }
+        let issue = apply(mut run.room,i,r)
+        if !issue.is_empty() { return issue }
+        for m in run.room.letters {
+            if m.read_in == r.ticket && m.reply_to != 0 &&
+                run.room.letters[m.reply_to - 1].answered_by == m.id {
+                credit(mut run.people[i],m.author)
+            }
+        }
+        if !response.ideas.is_empty() {
+            plan_wake(mut run.people[i],response.ideas[0],run.now)
+        }
+        if response.ideas.is_empty() || !response.ideas[0].task.is_empty() {
+            run.people[i].work = r.work.clone()
+        }
+        learn(mut run.people[i],response.memory,response.weight)
+        return ""
+    }
+    "stale_ticket"
+}
+
+pub fn initiative_cycle() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let input: Wake = std.json.decode(read_frame()?)?
+    if !valid_wake(input) { return reject("invalid_wake")? }
+    let run = begin_initiative(input)
+    loop {
+        let frame = initiative_poll(mut run)
+        std.sys.Stdio.write_out(std.json.encode(frame))?
+        std.sys.Stdio.write_out("\n")?
+        if frame.status != "running" { return 0 }
+        let line = read_frame()?
+        if line.is_empty() { return 0 }
+        let response: Reflection = std.json.decode(line)?
+        let issue = reflect(mut run,response)
+        if !issue.is_empty() { return reject(issue)? }
+    }
+}
