@@ -1,0 +1,160 @@
+namespace peer_core
+
+priv fn growth_case() -> GrowthInput {
+    let seed = self_case()
+    let at: u64 = 21000 * DAY_MS
+    let records: Vec<Record> = []
+    for i in 0..3 {
+        seed.previous[i].next_at = at + i * 3600000
+        records.push(Record { name: seed.previous[i].name.clone() })
+    }
+    GrowthInput {
+        setup: seed.setup.clone(), now: 0, allowance: 0,
+        previous: Journal {
+            people: seed.previous.clone(), records: move records,
+            calendar: Calendar { at: at, first_day: korean_day(at), days: 3, budget: 36 }
+        }
+    }
+}
+
+priv fn study(id: u64) -> Observation {
+    let choice = choose(id)
+    choice.ideas[0].minutes = 1440
+    Observation {
+        result: choice.result.clone(), ideas: choice.ideas.clone(), weight: 3,
+        memory: choice.memory.clone(), skill: "testing", learned_from: "", effect: ""
+    }
+}
+
+priv fn comment_on(id: u64) -> Observation {
+    Observation {
+        result: quiet(id), ideas: [], memory: "", weight: 1, skill: "", learned_from: "", effect: ""
+    }
+}
+
+test "three calendar dates use nine exact personal deadlines and no fourth date" {
+    let input = growth_case()
+    let start = input.previous.calendar.at
+    for n in 0..9 {
+        assert valid_journal(input)
+        let g = growth_open(input)
+        let batch = growth_poll(mut g)
+        let job = batch.jobs[0]
+        assert batch.jobs.len() == 1 && job.job.name == input.previous.people[n % 3].name
+        assert job.at == start + (n / 3) * DAY_MS + (n % 3) * 3600000
+        assert job.at == job.scheduled && job.job.history.is_empty()
+        if n >= 3 { assert job.practice[0].days == n / 3 }
+        assert observe(mut g,study(1)) == ""
+        let end = growth_poll(mut g)
+        assert end.calls == 1 && end.status == "closed"
+        assert end.saved.records[n % 3].practice[0].days == n / 3 + 1
+        assert end.saved.calendar.today == n % 3 + 1
+        input.previous = end.saved.clone()
+    }
+    let later = growth_open(input)
+    assert growth_poll(mut later).calls == 0
+}
+
+test "two late replies coalesce; a future claim is tied to the original receipt" {
+    let input = growth_case()
+    let g = growth_open(input)
+    assert growth_poll(mut g).jobs.len() == 1
+    let first = study(1)
+    first.result.mail = [letter("B","first?",0,true),letter("C","another?",0,true)]
+    assert observe(mut g,first) == ""
+    let both = growth_poll(mut g)
+    assert both.jobs.len() == 2 && both.jobs[1].job.history.len() == 1
+    let b = comment_on(2)
+    b.result.mail = [letter("A","one",1,false)]
+    assert observe(mut g,b) == ""
+    assert growth_poll(mut g).jobs.is_empty()
+    let c = comment_on(3)
+    c.result.mail = [letter("A","two",2,false)]
+    assert observe(mut g,c) == ""
+    let merged = growth_poll(mut g)
+    assert merged.jobs.len() == 1 && merged.jobs[0].job.history.len() == 4
+    assert observe(mut g,comment_on(4)) == ""
+    let end = growth_poll(mut g)
+    assert end.calls == 4 && end.status == "closed" && end.influences.is_empty()
+    assert end.saved.records[0].experience.len() == 2
+    assert end.saved.records[1].experience[0].answer == 3 && !end.saved.records[1].experience[0].received
+    assert end.saved.records[1].practice.is_empty()
+    input.previous = end.saved.clone()
+    let later = growth_open(input)
+    let until = growth_poll(mut later)
+    assert until.jobs[0].job.name == "B" && until.jobs[0].job.history.is_empty()
+    assert !std.json.encode(until.jobs[0]).contains("another?")
+    let work = study(1)
+    work.learned_from = "C"
+    work.effect = "changed test plan"
+    assert observe(mut later,work) == "unknown_experience"
+    assert later.records[1].practice.is_empty()
+    work.learned_from = "A"
+    work.result.mail = [letter("A","challenge",0,true)]
+    assert observe(mut later,work) == ""
+    assert later.influences.len() == 1 && later.influences[0].contacted
+    assert later.influences[0].prior.answer == 3 && later.influences[0].prior.cycle == 1
+}
+
+test "a day cap defers work and preserves the real chosen interval at midnight" {
+    let input = growth_case()
+    let at = input.previous.calendar.at
+    input.previous.calendar.spent = 11
+    input.previous.calendar.today = 11
+    input.previous.calendar.cycle = 6
+    input.previous.people[1].next_at = at
+    let g = growth_open(input)
+    let batch = growth_poll(mut g)
+    assert batch.jobs[0].at == at && batch.jobs[1].at == midnight_after(at)
+    assert batch.saved.calendar.today == 1 && batch.saved.calendar.spent == 13
+    assert observe(mut g,study(1)) == ""
+    assert observe(mut g,study(2)) == ""
+    let end = growth_poll(mut g)
+    assert end.saved.people[1].next_at == midnight_after(at) + DAY_MS
+    assert end.saved.records[0].practice[0].last_day + 1 == end.saved.records[1].practice[0].last_day
+}
+
+test "real time never advances by itself, and rehearsal clocks reject real overrides" {
+    let input = growth_case()
+    input.now = input.previous.calendar.at
+    assert !valid_journal(input)
+    input.previous.calendar.days = 0
+    input.previous.calendar.budget = 0
+    input.previous.calendar.first_day = 0
+    input.allowance = 12
+    input.previous.people[0].next_at += 1
+    assert valid_journal(input)
+    let g = growth_open(input)
+    assert growth_poll(mut g).calls == 0
+    input.now += 1
+    let second = growth_open(input)
+    assert growth_poll(mut second).jobs.len() == 1
+    input.now -= 2
+    assert !valid_journal(input)
+}
+
+test "history, priority and expertise cannot be fabricated by reactions or rest" {
+    let input = growth_case()
+    input.previous.calendar.budget = 37
+    assert !valid_journal(input)
+    input.previous.calendar.budget = 1
+    let g = growth_open(input)
+    assert growth_poll(mut g).jobs.len() == 1
+    let rest = study(1)
+    rest.ideas[0].task = ""
+    assert observe(mut g,rest) == "no_work_credit"
+    rest.skill = ""
+    assert observe(mut g,rest) == ""
+    assert growth_poll(mut g).saved.records[0].practice.is_empty()
+    input.previous.records[0].experience = [Encounter { peer: "D", cycle: 0, answer: 1, focus: "old", received: true }]
+    assert !valid_journal(input)
+}
+
+test "repeated practice in one day counts once and old areas rotate out" {
+    let r = Record { name: "A" }
+    practice(mut r,"dialogue",1,1)
+    practice(mut r,"dialogue",2,1)
+    assert r.practice[0].sessions == 2 && r.practice[0].days == 1
+    for i in 3..7 { practice(mut r,"skill $i",i,i) }
+    assert r.practice.len() == 4 && r.practice[0].skill == "skill 3"
+}

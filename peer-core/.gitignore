@@ -14,6 +14,7 @@
 /core/peer_settle
 /core/peer_project
 /core/peer_initiative
+/core/peer_growth
 /core/.blood/
 /runs/
 __pycache__/

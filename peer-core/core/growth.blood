@@ -1,0 +1,343 @@
+namespace peer_core
+
+// The only inputs are a clock and a continuation of the owner's private
+// journals. A rehearsal advances to the next chosen time, never a fixed tick.
+@derive(std.Json)
+priv struct Practice {
+    skill: str
+    sessions: u64
+    days: u64
+    last_day: u64
+    last_cycle: u64
+}
+
+@derive(std.Json)
+priv struct Encounter {
+    peer: str
+    cycle: u64
+    answer: u64
+    received: bool
+    focus: str
+}
+
+@derive(std.Json)
+priv struct Record {
+    name: str
+    practice: Vec<Practice> = []
+    experience: Vec<Encounter> = []
+}
+
+@derive(Copy, std.Json)
+priv struct Calendar {
+    at: u64
+    first_day: u64
+    days: u64
+    budget: u64
+    spent: u64 = 0
+    today: u64 = 0
+    cycle: u64 = 0
+}
+
+@derive(std.Json)
+priv struct Journal {
+    people: Vec<Mind>
+    records: Vec<Record>
+    calendar: Calendar
+}
+
+@derive(std.Json)
+priv struct GrowthInput {
+    setup: Setup
+    previous: Journal
+    // For wall time (days == 0) both values come from the real host.
+    // The accelerated clock instead consumes its own bounded grant.
+    now: u64
+    allowance: u64
+}
+
+@derive(std.Json)
+priv struct Observation {
+    result: Completion
+    memory: str
+    weight: u64
+    ideas: Vec<Idea>
+    skill: str
+    learned_from: str
+    effect: str
+}
+
+@derive(std.Json)
+priv struct Use {
+    name: str
+    prior: Encounter
+    contacted: bool
+    effect: str
+}
+
+@derive(std.Json)
+priv struct GrowthJob {
+    job: InitiativeJob
+    at: u64
+    scheduled: u64
+    practice: Vec<Practice>
+    experience: Vec<Encounter>
+    remaining: u64
+}
+
+@derive(std.Json)
+priv struct GrowthFrame {
+    status: str
+    calls: u64
+    next_at: u64
+    jobs: Vec<GrowthJob>
+    letters: Vec<Letter>
+    saved: Journal
+    influences: Vec<Use>
+}
+
+priv struct Growth {
+    run: Initiative
+    records: Vec<Record>
+    clock: Calendar
+    times: Vec<u64>
+    influences: Vec<Use> = []
+}
+
+priv fn korean_day(at: u64) -> u64 { (at + KST_OFFSET) / DAY_MS }
+
+priv fn first_due(people: Vec<Mind>) -> u64 {
+    let next = people[0].next_at
+    for p in people { if p.next_at < next { next = p.next_at } }
+    next
+}
+
+priv fn valid_calendar(c: Calendar) -> bool {
+    if c.at == 0 || c.at > 253402300799999 - 14 * DAY_MS || c.cycle > 1000000 ||
+        c.today > 12 || c.today > c.spent || c.spent > 12000000 { return false }
+    if c.days == 0 { return c.budget == 0 && c.first_day == 0 }
+    c.days <= 3 && c.budget > 0 && c.budget <= 12 * c.days &&
+        c.spent <= c.budget && c.cycle <= c.spent &&
+        c.first_day <= korean_day(c.at) && korean_day(c.at) < c.first_day + c.days
+}
+
+priv fn valid_journal(input: GrowthInput) -> bool {
+    let s = input.previous
+    let c = s.calendar
+    if !valid_calendar(c) || s.records.len() != 3 { return false }
+    if c.days == 0 {
+        if input.now < c.at || input.now > 253402300799999 - 14 * DAY_MS { return false }
+    } else if input.now != 0 || input.allowance != 0 { return false }
+    let base = Wake { setup: input.setup.clone(), previous: s.people.clone(), now: c.at, allowance: input.allowance }
+    if !valid_wake(base) || input.setup.limit != 12 { return false }
+    for i in 0..3 {
+        let r = s.records[i]
+        if r.name != s.people[i].name || r.practice.len() > 4 || r.experience.len() > 2 ||
+            s.people[i].next_at == 0 || s.people[i].next_at > 253402300799999 - 7 * DAY_MS { return false }
+        for p in r.practice {
+            if !short_focus(p.skill) || p.sessions == 0 || p.sessions > c.cycle ||
+                p.days == 0 || p.days > p.sessions || p.last_day > korean_day(c.at) ||
+                p.last_cycle == 0 || p.last_cycle > c.cycle { return false }
+        }
+        for e in r.experience {
+            if !short_focus(e.focus) || e.cycle > c.cycle || e.peer == r.name ||
+                e.answer == 0 || e.answer > 36 { return false }
+            let mutual = false
+            for m in input.setup.members {
+                if m.name == e.peer && m.contacts.contains(r.name) &&
+                    input.setup.members[i].contacts.contains(e.peer) { mutual = true }
+            }
+            if !mutual { return false }
+        }
+    }
+    true
+}
+
+// Each accelerated date has its own 12-call ceiling. A job that would exceed
+// the daily ceiling waits for the next authorized date, including late replies.
+priv fn move_clock(mut c: Calendar, at: u64) {
+    if korean_day(at) > korean_day(c.at) { c.today = 0 }
+    c.at = at
+}
+
+priv fn midnight_after(at: u64) -> u64 {
+    (korean_day(at) + 1) * DAY_MS - KST_OFFSET
+}
+
+priv fn growth_open(input: GrowthInput) -> Growth {
+    let old = input.previous
+    let clock = old.calendar
+    let allowance = input.allowance
+    if clock.days == 0 {
+        move_clock(mut clock,input.now)
+        if clock.today + allowance > 12 { allowance = 12 - clock.today }
+    } else {
+        let at = first_due(old.people)
+        if at < clock.at { at = clock.at }
+        if clock.today == 12 && korean_day(at) == korean_day(clock.at) { at = midnight_after(clock.at) }
+        // Leave the calendar inside the window when there is no further wake.
+        if korean_day(at) < clock.first_day + clock.days {
+            move_clock(mut clock,at)
+            allowance = clock.budget - clock.spent
+            if allowance > 12 { allowance = 12 }
+            if korean_day(at) + 1 == clock.first_day + clock.days && allowance + clock.today > 12 {
+                allowance = 12 - clock.today
+            }
+        }
+    }
+    let wake = Wake { setup: input.setup.clone(), previous: old.people.clone(), now: clock.at, allowance: allowance }
+    Growth {
+        run: begin_initiative(wake), records: old.records.clone(), clock: clock, times: []
+    }
+}
+
+// Keep a short working set. Counts refer to independent work, never to
+// conversation turns, self-reported proficiency or a model's confidence.
+priv fn practice(mut r: Record, skill: str, cycle: u64, day: u64) {
+    let current = Practice { skill: skill.clone(), sessions: 1, days: 1, last_day: day, last_cycle: cycle }
+    let other: Vec<Practice> = []
+    for prior in r.practice {
+        if prior.skill == skill {
+            current.sessions = prior.sessions + 1
+            current.days = prior.days + (if prior.last_day < day { 1 } else { 0 })
+        } else {
+            other.push(prior.clone())
+        }
+    }
+    r.practice.clear()
+    for i in 0..other.len() {
+        if i + 3 >= other.len() { r.practice.push(other[i].clone()) }
+    }
+    r.practice.push(move current)
+}
+
+priv fn encounter(mut record: Record, move item: Encounter) {
+    for k in 0..record.experience.len() {
+        if record.experience[k].peer == item.peer {
+            record.experience[k] = move item
+            return
+        }
+    }
+    record.experience.push(move item)
+}
+
+// Wait for already running peers before dispatching the next batch. Two
+// answers arriving a second apart can then be assessed in one model call.
+priv fn growth_poll(mut g: Growth) -> GrowthFrame {
+    let busy = false
+    for d in g.run.room.desks { if d.ticket != 0 { busy = true } }
+    let jobs: Vec<GrowthJob> = []
+    let status = "running"
+    if !busy {
+        let frame = initiative_poll(mut g.run)
+        status = frame.status.clone()
+        if !frame.jobs.is_empty() && g.times.is_empty() { g.clock.cycle += 1 }
+        for job in frame.jobs {
+            if g.clock.today == 12 {
+                let at = midnight_after(g.clock.at)
+                move_clock(mut g.clock,at)
+            }
+            g.clock.today += 1
+            g.clock.spent += 1
+            g.times.push(g.clock.at)
+            for i in 0..g.records.len() {
+                let r = g.records[i]
+                if r.name != job.name { continue }
+                jobs.push(GrowthJob {
+                    job: job.clone(), at: g.clock.at, scheduled: g.run.people[i].next_at,
+                    practice: r.practice.clone(), experience: r.experience.clone(),
+                    remaining: g.run.allowance - g.run.room.calls
+                })
+            }
+        }
+    }
+    GrowthFrame {
+        status: move status, calls: g.run.room.calls, next_at: first_due(g.run.people),
+        jobs: move jobs, letters: g.run.room.letters.clone(),
+        saved: Journal { people: g.run.people.clone(), records: g.records.clone(), calendar: g.clock },
+        influences: g.influences.clone()
+    }
+}
+
+priv fn check_observation(g: Growth, i: u64, value: Observation) -> str {
+    let personal = !value.ideas.is_empty()
+    if !personal || value.ideas[0].task.is_empty() {
+        if !value.skill.is_empty() || !value.learned_from.is_empty() || !value.effect.is_empty() {
+            return "no_work_credit"
+        }
+        return ""
+    }
+    if !short_focus(value.skill) { return "missing_skill" }
+    if value.learned_from.is_empty() && value.effect.is_empty() { return "" }
+    if !note_ok(value.effect) { return "missing_effect" }
+    for e in g.records[i].experience {
+        if e.peer == value.learned_from && e.cycle < g.clock.cycle { return "" }
+    }
+    "unknown_experience"
+}
+
+priv fn remember_dialogue(mut g: Growth, i: u64, ticket: u64) {
+    for m in g.run.room.letters {
+        if m.reply_to == 0 || g.run.room.letters[m.reply_to - 1].answered_by != m.id { continue }
+        if m.read_in != ticket && m.sent_in != ticket { continue }
+        let received = m.read_in == ticket
+        let peer = if received { m.author.clone() } else { m.to.clone() }
+        encounter(mut g.records[i],Encounter {
+            peer: move peer, cycle: g.clock.cycle, answer: m.id, received: received,
+            focus: g.run.people[i].interest.clone()
+        })
+    }
+}
+
+priv fn observe(mut g: Growth, value: Observation) -> str {
+    let ticket = value.result.ticket
+    if ticket == 0 || ticket > g.times.len() { return "stale_ticket" }
+    for i in 0..g.records.len() {
+        if g.run.room.desks[i].ticket != ticket { continue }
+        let invalid = check_observation(g,i,value)
+        if !invalid.is_empty() { return invalid }
+        let response = Reflection {
+            result: value.result.clone(), ideas: value.ideas.clone(),
+            memory: value.memory.clone(), weight: value.weight
+        }
+        let issue = reflect(mut g.run,response)
+        if !issue.is_empty() { return issue }
+        if !value.ideas.is_empty() {
+            let at = g.times[ticket - 1]
+            g.run.people[i].next_at += at - g.run.now
+            if !value.skill.is_empty() {
+                practice(mut g.records[i],value.skill,g.clock.cycle,korean_day(at))
+            }
+            for e in g.records[i].experience {
+                if e.peer != value.learned_from { continue }
+                let contacted = false
+                for d in value.result.mail {
+                    if d.to == e.peer && d.reply_to == 0 { contacted = true }
+                }
+                g.influences.push(Use {
+                    name: g.records[i].name.clone(), prior: e.clone(),
+                    contacted: contacted, effect: value.effect.clone()
+                })
+            }
+        }
+        remember_dialogue(mut g,i,ticket)
+        return ""
+    }
+    "stale_ticket"
+}
+
+pub fn growth_cycle() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let input: GrowthInput = std.json.decode(read_frame()?)?
+    if !valid_journal(input) { return reject("invalid_journal")? }
+    let g = growth_open(input)
+    loop {
+        let frame = growth_poll(mut g)
+        std.sys.Stdio.write_out(std.json.encode(frame))?
+        std.sys.Stdio.write_out("\n")?
+        if frame.status != "running" { return 0 }
+        let line = read_frame()?
+        if line.is_empty() { return 0 }
+        let value: Observation = std.json.decode(line)?
+        let issue = observe(mut g,value)
+        if !issue.is_empty() { return reject(issue)? }
+    }
+}

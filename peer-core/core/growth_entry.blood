@@ -1,0 +1,5 @@
+namespace peer_core.growth
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    peer_core.growth_cycle()?
+}
