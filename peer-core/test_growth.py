@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import bridge
 import growth as g
+import growth_summary
 import initiative
 import project
 from test_initiative import Worker, choice, mail, output
@@ -120,8 +121,24 @@ class Growth(unittest.TestCase):
         self.assertGreater(stats["delayed"], 0)
         self.assertEqual(len(self.client.jobs), 36)
         self.assertEqual(frame["saved"]["calendar"]["spent"], 36)
+        self.assertIn(
+            "## 늦게 시작한 개인 활동", (folder / "transcript.md").read_text()
+        )
         with self.assertRaises(g.Failed):
             g.rehearse(folder, self.client)
+
+    def test_overview_counts_personal_work_and_received_answers_separately(self):
+        folder = self.trial()
+        g.rehearse(folder, self.client)
+        rows = growth_summary.overview(project.cycles(folder, g.load(folder)))
+        self.assertIn("\n".join(rows), (folder / "transcript.md").read_text())
+        self.assertIn("| 미로 | design | 3 | 3 | 1, 4, 7 |", rows)
+        self.assertEqual(sum("루나 · 이전 기록" in line for line in rows), 1)
+        self.assertEqual(sum("ask for counterexample" in line for line in rows), 3)
+        self.assertEqual(sum("루나 1회, 테오 1회" in line for line in rows), 3)
+        unsafe = growth_summary.cell("![image](location)\n| <img>")
+        for token in ("![", "|", "\n", "<"):
+            self.assertNotIn(token, unsafe)
 
     def test_cap_in_mid_conversation_never_invents_a_reply(self):
         folder = self.trial(2)

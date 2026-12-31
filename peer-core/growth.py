@@ -13,6 +13,7 @@ import time
 if __name__ == "__main__" and sys.flags.isolated:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import growth_summary
 import initiative
 import project
 from bridge import ROOT, Failed, Profiles, clean, encode, engine, error_code, unique
@@ -414,6 +415,7 @@ def when(at):
 def report(folder, data):
     calendar = data["journal"]["calendar"]
     simulated = bool(calendar["days"])
+    turns = list(project.cycles(folder, data))
     rows = [
         "# Peer Core · 관심사와 협업 기록",
         "",
@@ -425,8 +427,9 @@ def report(folder, data):
         "",
         f"진행한 회차 {data['index']}개 · 모델 호출 {calendar['spent']}회 · {data['status']}",
         "",
+        *growth_summary.overview(turns),
     ]
-    for i, turn in enumerate(project.cycles(folder, data), 1):
+    for i, turn in enumerate(turns, 1):
         frame = turn["output"]
         starts = {e["ticket"]: e for e in turn["trace"] if e["kind"] == "start"}
         ends = {
@@ -472,7 +475,7 @@ def report(folder, data):
                 else "해당 동료에게 새 연락 없음"
             )
             rows += [
-                f"**{use['name']}이 언급한 과거 경험** · {e['cycle']}회 {e['answer']}번 · {e['peer']} · {kind} · {actual}",
+                f"**{use['name']}의 과거 협업 경험** · {e['cycle']}회 {e['answer']}번 · {e['peer']} · {kind} · {actual}",
                 "",
                 initiative.block(use["effect"]),
                 "",
@@ -483,7 +486,11 @@ def report(folder, data):
         for m in frame["letters"]:
             stamp = when(starts[m["sent_in"]]["clock"])
             parent = f"{m['reply_to']}번에 답글" if m["reply_to"] else "먼저 연락"
-            read = f"{m['read_in']}번째 호출에서 처리" if m["read_in"] else "미처리"
+            read = (
+                f"{when(starts[m['read_in']]['clock'])}에 처리"
+                if m["read_in"]
+                else "미처리"
+            )
             rows += [
                 f"**{m['id']}. {m['author']} → {m['to']}** · {stamp} · {parent} · {read}",
                 "",
