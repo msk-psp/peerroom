@@ -1,0 +1,277 @@
+namespace peer_core
+
+// The host supplies wall-clock milliseconds and persists the inputs. Replaying an
+// accepted prefix must reconstruct the same jobs without querying a model.
+@derive(std.Json)
+priv struct Alarm {
+    id: u64
+    name: str
+    at: u64
+    kind: str
+    text: str
+}
+
+@derive(std.Json)
+priv struct Notebook {
+    name: str
+    notes: Vec<str>
+}
+
+@derive(std.Json)
+priv struct Plan {
+    setup: Setup
+    now: u64
+    events: Vec<Alarm>
+    notebooks: Vec<Notebook>
+}
+
+@derive(std.Json)
+priv struct Submission {
+    result: Completion
+    memory: str
+    after_s: u64
+}
+
+@derive(std.Json)
+priv struct Signal {
+    kind: str
+    now: u64
+    events: Vec<Alarm>
+    submissions: Vec<Submission>
+}
+
+@derive(std.Json)
+priv struct Agenda {
+    name: str
+    notes: Vec<str>
+    current: str = ""
+    event_id: u64 = 0
+    revisit: u64 = 0
+}
+
+@derive(std.Json)
+priv struct Assignment {
+    job: Job
+    memory: Vec<str>
+    reason: str
+    assignment: str
+    event_id: u64
+}
+
+@derive(std.Json)
+priv struct DayFrame {
+    status: str
+    calls: u64
+    next_at: u64
+    jobs: Vec<Assignment>
+    desks: Vec<Desk>
+    letters: Vec<Letter>
+    agendas: Vec<Agenda>
+    pending: Vec<Alarm>
+}
+
+priv struct Day {
+    room: Room
+    now: u64
+    agendas: Vec<Agenda>
+    queue: Vec<Alarm>
+    serial: u64 = 0
+}
+
+priv fn note_ok(note: str) -> bool {
+    !note.trim().is_empty() && note.len() <= 480
+}
+
+priv fn valid_plan(plan: Plan) -> bool {
+    if !valid(plan.setup) || plan.now == 0 || plan.now > 253402300799999 || plan.events.is_empty() { return false }
+    if plan.notebooks.len() != plan.setup.members.len() { return false }
+    for i in 0..plan.notebooks.len() {
+        let book = plan.notebooks[i]
+        if book.name != plan.setup.members[i].name || book.notes.len() > 5 { return false }
+        for note in book.notes {
+            if !note_ok(note) { return false }
+        }
+    }
+    valid_events(plan.setup, plan.events, 0)
+}
+
+// Explicit serials reject duplicate or out-of-order submissions, including after restart.
+priv fn valid_events(setup: Setup, events: Vec<Alarm>, serial: u64) -> bool {
+    if events.is_empty() || serial + events.len() > setup.limit { return false }
+    for i in 0..events.len() {
+        let e = events[i]
+        if e.id != serial + i + 1 || e.at == 0 || e.at > 253402300799999 || e.text.trim().is_empty() || e.text.len() > 1200 {
+            return false
+        }
+        if e.kind != "task" && e.kind != "update" && e.kind != "failure" { return false }
+        let found = false
+        for member in setup.members {
+            if member.name == e.name { found = true }
+        }
+        if !found { return false }
+    }
+    true
+}
+
+priv fn open_day(plan: Plan) -> Day {
+    let room = open_room(plan.setup.clone())
+    let agendas: Vec<Agenda> = []
+    for i in 0..room.desks.len() {
+        room.desks[i].done = true
+        let book = plan.notebooks[i]
+        agendas.push(Agenda { name: book.name.clone(), notes: book.notes.clone() })
+    }
+    Day {
+        room: move room, now: plan.now, agendas: move agendas,
+        queue: plan.events.clone(), serial: plan.events.len()
+    }
+}
+
+// A future first shift also gates delivery to an off-duty participant. Mail is retained.
+priv fn earliest(day: Day, i: u64) -> u64 {
+    let best = day.queue.len()
+    for j in 0..day.queue.len() {
+        if day.queue[j].name == day.agendas[i].name {
+            if best == day.queue.len() || day.queue[j].at < day.queue[best].at { best = j }
+        }
+    }
+    best
+}
+
+priv fn wake_at(day: Day, i: u64) -> u64 {
+    let desk = day.room.desks[i]
+    if desk.ticket != 0 { return 0 }
+    let index = earliest(day, i)
+    let due = if index == day.queue.len() { 0 } else { day.queue[index].at }
+    if desk.calls == 0 && due != 0 { return due }
+    for letter in day.room.letters {
+        if letter.to == desk.name && letter.read_in == 0 { return day.now }
+    }
+    if !ready(day.room, i) { return due }
+    let own = day.agendas[i].revisit
+    if due != 0 && due < own { return due }
+    own
+}
+
+priv fn assign(mut day: Day, i: u64) -> Assignment {
+    let index = earliest(day, i)
+    let reason = "follow_up"
+    if index < day.queue.len() && day.queue[index].at <= day.now {
+        let event = day.queue[index]
+        reason = event.kind.clone()
+        day.agendas[i].current = event.text.clone()
+        day.agendas[i].event_id = event.id
+        let rest: Vec<Alarm> = []
+        for j in 0..day.queue.len() {
+            if j != index { rest.push(day.queue[j].clone()) }
+        }
+        day.queue = move rest
+    } else {
+        for letter in day.room.letters {
+            if letter.to == day.agendas[i].name && letter.read_in == 0 { reason = "mail" }
+        }
+    }
+    day.agendas[i].revisit = 0
+    day.room.desks[i].done = false
+    let job = dispatch(mut day.room, i)
+    Assignment {
+        job: move job, memory: day.agendas[i].notes.clone(), reason: move reason,
+        assignment: day.agendas[i].current.clone(), event_id: day.agendas[i].event_id
+    }
+}
+
+priv fn poll_day(mut day: Day) -> DayFrame {
+    let jobs: Vec<Assignment> = []
+    let next_at: u64 = 0
+    let blocked = false
+    for i in 0..day.agendas.len() {
+        let at = wake_at(day, i)
+        if at == 0 { continue }
+        if day.room.calls >= day.room.setup.limit {
+            blocked = true
+        } else if at <= day.now {
+            jobs.push(assign(mut day, i))
+        } else if next_at == 0 || at < next_at {
+            next_at = at
+        }
+    }
+    let status = state(day.room)
+    if status != "running" {
+        if blocked { status = "limit" }
+        else if next_at != 0 { status = "waiting" }
+    }
+    DayFrame {
+        status: move status, calls: day.room.calls, next_at: next_at, jobs: move jobs,
+        desks: day.room.desks.clone(), letters: day.room.letters.clone(),
+        agendas: day.agendas.clone(), pending: day.queue.clone()
+    }
+}
+
+priv fn remember(mut agenda: Agenda, note: str) {
+    if note.is_empty() || agenda.notes.contains(note) { return }
+    if agenda.notes.len() == 5 { agenda.notes = agenda.notes.slice(1, 5) }
+    agenda.notes.push(note.clone())
+}
+
+priv fn finish_day_job(mut day: Day, input: Submission, now: u64) -> str {
+    let done = input.result.done
+    if (!input.memory.is_empty() && !note_ok(input.memory)) || input.after_s > 86400 ||
+        (done && input.after_s != 0) || (!done && input.after_s == 0) {
+        return "invalid_plan"
+    }
+    for i in 0..day.room.desks.len() {
+        if input.result.ticket == 0 || input.result.ticket != day.room.desks[i].ticket { continue }
+        for draft in input.result.mail {
+            if !input.memory.is_empty() && draft.text.contains(input.memory) { return "private_note" }
+            for note in day.agendas[i].notes {
+                if draft.text.contains(note) { return "private_note" }
+            }
+            for m in day.room.letters {
+                if m.to == day.agendas[i].name && m.author != draft.to && draft.text.contains(m.text) {
+                    return "private_mail"
+                }
+            }
+        }
+        let issue = apply(mut day.room, i, input.result)
+        if !issue.is_empty() { return issue }
+        remember(mut day.agendas[i], input.memory)
+        if !done { day.agendas[i].revisit = now + input.after_s * 1000 }
+        return ""
+    }
+    "stale_ticket"
+}
+
+priv fn advance_day(mut day: Day, input: Signal) -> str {
+    if input.now < day.now || input.now > 253402300799999 { return "invalid_clock" }
+    if input.kind == "finish" && input.submissions.len() == 1 && input.events.is_empty() {
+        let issue = finish_day_job(mut day, input.submissions[0], input.now)
+        if !issue.is_empty() { return issue }
+    } else if input.kind == "append" && input.submissions.is_empty() {
+        if !valid_events(day.room.setup, input.events, day.serial) { return "invalid_events" }
+        for e in input.events { day.queue.push(e.clone()) }
+        day.serial += input.events.len()
+    } else if input.kind != "time" || !input.submissions.is_empty() || !input.events.is_empty() {
+        return "invalid_signal"
+    }
+    day.now = input.now
+    ""
+}
+
+// Separate entry point preserves the v0.1 wire format. A new process can consume
+// the same journal up to the last committed event and then accept live inputs.
+pub fn workday() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let plan: Plan = std.json.decode(read_frame()?)?
+    if !valid_plan(plan) { return reject("invalid_plan")? }
+    let day = open_day(plan)
+    loop {
+        let frame = poll_day(mut day)
+        std.sys.Stdio.write_out(std.json.encode(frame))?
+        std.sys.Stdio.write_out("\n")?
+        if frame.status != "running" && frame.status != "waiting" { return 0 }
+        let data = read_frame()?
+        if data.is_empty() { return 0 }
+        let signal: Signal = std.json.decode(data)?
+        let issue = advance_day(mut day, signal)
+        if !issue.is_empty() { return reject(issue)? }
+    }
+}

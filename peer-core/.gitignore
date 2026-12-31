@@ -9,6 +9,8 @@
 /peer_core
 /.tools/
 /core/peer_core
+/core/peer_day
+/core/peer_bench
 /core/.blood/
 /runs/
 __pycache__/

@@ -1,0 +1,133 @@
+namespace peer_core
+
+priv fn alarm(id: u64, name: str, at: u64) -> Alarm {
+    Alarm { id: id, name: name.clone(), at: at, kind: "task", text: "task $id" }
+}
+
+priv fn work_plan() -> Plan {
+    let people = example(12)
+    Plan {
+        setup: people.setup.clone(), now: 1000,
+        events: [alarm(1,"A",1000), alarm(2,"B",2000), alarm(3,"C",3000)],
+        notebooks: [
+            Notebook { name: "A", notes: ["private A"] },
+            Notebook { name: "B", notes: [] },
+            Notebook { name: "C", notes: [] }
+        ]
+    }
+}
+
+priv fn clock_event(now: u64) -> Signal {
+    Signal { kind: "time", now: now, events: [], submissions: [] }
+}
+
+priv fn submit(now: u64, move result: Completion, note: str) -> Signal {
+    Signal { kind: "finish", now: now, events: [],
+        submissions: [Submission { result: move result, memory: note.clone(), after_s: 0 }] }
+}
+
+test "independent due times; off-duty mail waits and only the addressee sees it" {
+    let plan = work_plan()
+    assert valid_plan(plan)
+    let day = open_day(plan)
+    let a = poll_day(mut day)
+    assert a.jobs.len() == 1 && a.jobs[0].job.name == "A"
+    assert a.next_at == 2000 && a.jobs[0].memory[0] == "private A"
+    let ask = submit(1100, send_one(1,letter("B","need a decision",0,true)), "new A")
+    assert advance_day(mut day, ask) == ""
+    let wait = poll_day(mut day)
+    assert wait.status == "waiting" && wait.next_at == 2000 && wait.letters[0].read_in == 0
+    assert advance_day(mut day, clock_event(2000)) == ""
+    let b = poll_day(mut day)
+    assert b.jobs.len() == 1 && b.jobs[0].job.name == "B"
+    assert b.jobs[0].memory.is_empty() && b.jobs[0].job.history.len() == 1
+    let reply = submit(2100,send_one(2,letter("A","approved",1,false)),"private B")
+    assert advance_day(mut day, reply) == ""
+    let mail = poll_day(mut day)
+    assert mail.jobs.len() == 1 && mail.jobs[0].reason == "mail"
+    assert mail.jobs[0].memory[1] == "new A" && mail.jobs[0].job.work == "private 1"
+    assert advance_day(mut day, submit(2200,quiet(3),"")) == ""
+    let idle = poll_day(mut day)
+    assert idle.status == "waiting" && idle.next_at == 3000
+    assert advance_day(mut day, clock_event(3000)) == ""
+    let c = poll_day(mut day)
+    assert c.jobs.len() == 1 && c.jobs[0].job.history.is_empty() && c.jobs[0].memory.is_empty()
+    assert advance_day(mut day, submit(3500,quiet(4),"C result")) == ""
+    assert poll_day(mut day).status == "closed"
+}
+
+test "failure during work survives rehydration and is processed once" {
+    let plan = work_plan()
+    let e = alarm(4,"A",1300)
+    e.kind = "failure"
+    let append = Signal { kind: "append", now: 1200, events: [move e], submissions: [] }
+    let prefix = [append.clone(),submit(1500,quiet(1),"use revision 2")]
+    let first = open_day(plan)
+    let start = poll_day(mut first)
+    assert start.calls == 1
+    let recorded: Vec<str> = []
+    for s in prefix {
+        assert advance_day(mut first,s) == ""
+        recorded.push(std.json.encode(poll_day(mut first)))
+    }
+    let restored = open_day(plan)
+    assert poll_day(mut restored).calls == 1
+    for i in 0..prefix.len() {
+        assert advance_day(mut restored,prefix[i]) == ""
+        let frame = poll_day(mut restored)
+        assert std.json.encode(frame) == recorded[i]
+        if i == 1 {
+            assert frame.jobs.len() == 1 && frame.jobs[0].reason == "failure"
+            assert frame.jobs[0].memory[1] == "use revision 2" && frame.jobs[0].event_id == 4
+        }
+    }
+    assert advance_day(mut restored,submit(1600,quiet(1),"repeated")) == "stale_ticket"
+    append.now = 1600
+    assert advance_day(mut restored,append) == "invalid_events"
+    assert restored.now == 1500 && restored.agendas[0].notes.len() == 2
+}
+
+test "private reminders wake only on the requested date" {
+    let plan = work_plan()
+    plan.events = [alarm(1,"A",1000)]
+    let day = open_day(plan)
+    assert poll_day(mut day).calls == 1
+    let follow = submit(1100,quiet(1),"after coffee")
+    follow.submissions[0].result.done = false
+    follow.submissions[0].after_s = 10
+    assert advance_day(mut day,follow) == ""
+    let idle = poll_day(mut day)
+    assert idle.status == "waiting" && idle.next_at == 11100
+    assert advance_day(mut day,clock_event(11099)) == ""
+    assert poll_day(mut day).calls == 1
+    assert advance_day(mut day,clock_event(11100)) == ""
+    let later = poll_day(mut day)
+    assert later.jobs[0].reason == "follow_up" && later.jobs[0].job.name == "A"
+}
+
+test "bound notes, reject disclosure and reject invalid mutations atomically" {
+    let plan = work_plan()
+    let day = open_day(plan)
+    assert poll_day(mut day).jobs.len() == 1
+    let leak = submit(1300,send_one(1,letter("B","read private A",0,false)),"clear")
+    assert advance_day(mut day,leak) == "private_note"
+    assert advance_day(mut day,clock_event(999)) == "invalid_clock"
+    assert day.room.letters.is_empty() && day.now == 1000 && day.room.desks[0].ticket == 1
+    for i in 0..7 { remember(mut day.agendas[0],"note $i") }
+    remember(mut day.agendas[0],"note 6")
+    assert day.agendas[0].notes.len() == 5 && day.agendas[0].notes[0] == "note 2"
+    plan.notebooks[0].name = "C"
+    assert !valid_plan(plan)
+}
+
+test "new work cannot reset the session budget" {
+    let plan = work_plan()
+    plan.setup.limit = 3
+    let day = open_day(plan)
+    assert poll_day(mut day).calls == 1
+    assert advance_day(mut day,submit(3000,quiet(1),"A")) == ""
+    assert poll_day(mut day).jobs.len() == 2
+    assert advance_day(mut day,submit(3100,quiet(2),"B")) == ""
+    assert advance_day(mut day,submit(3200,send_one(3,letter("A","late",0,false)),"C")) == ""
+    assert poll_day(mut day).status == "limit"
+}
