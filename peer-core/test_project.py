@@ -96,6 +96,13 @@ class Project(unittest.TestCase):
                 self.assertEqual(job["history"], [])
                 self.assertEqual(job["reasons"], ["morning"])
         self.assertEqual(p.verify(self.folder)["calls"], 7)
+        sample = p.compare_first(self.folder)
+        self.assertEqual(sample["shared_messages"], 2)
+        self.assertEqual((sample["prior_dispatches"], sample["actual_calls"]), (5, 4))
+        self.assertEqual(sample["models_invoked_by_comparison"], 0)
+        transcript = (self.folder / "transcript.md").read_text()
+        self.assertIn("1번에 답글 · 2차 업무에서 처리", transcript)
+        self.assertEqual(transcript.count("    response\n"), 1)
         self.assertEqual(p.load(self.folder)["empty"], 3)
         self.assertEqual(p.read(p.RUNS / ".project-usage.json")["used"], 7)
         with self.assertRaisesRegex(p.Failed, "demo_only_once"):
@@ -151,6 +158,15 @@ class Project(unittest.TestCase):
         cycle["output"]["saved"]["people"][0]["goal"] = "wrong"
         p.save(path, p.encode(cycle))
         with self.assertRaisesRegex(p.Failed, "snapshot_mismatch"):
+            p.verify(self.folder)
+
+    def test_category_and_head_are_bound_to_evidence(self):
+        p.tick(self.folder, self.clients)
+        path = self.folder / "cycle-000001.json"
+        cycle = p.read(path)
+        cycle["events"][0]["areas"] = ["guide"]
+        p.save(path, p.encode(cycle))
+        with self.assertRaisesRegex(p.Failed, "event_mismatch"):
             p.verify(self.folder)
 
 

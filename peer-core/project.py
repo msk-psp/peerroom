@@ -513,9 +513,20 @@ def verify(folder):
     data = load(folder)
     book = None
     total = 0
+    head = data["baseline"]
     for cycle in cycles(folder, data):
         if book is not None and cycle["input"]["previous"] != book:
             raise Failed("carry_mismatch")
+        expected_cursor = cycle["input"]["previous"]["cursor"] + len(cycle["events"])
+        categories = sorted({k for e in cycle["events"] for k in e["areas"]})
+        if (
+            cycle["input"]["cursor"] != expected_cursor
+            or cycle["input"]["areas"] != categories
+            or cycle["input"]["setup"] != data["setup"]
+        ):
+            raise Failed("event_mismatch")
+        if cycle["events"]:
+            head = cycle["events"][-1]["commit"]
         with engine(BIN) as send:
             frame = send(cycle["input"])
             active = {}
@@ -547,7 +558,7 @@ def verify(folder):
             if expected or active or frame != cycle["output"]:
                 raise Failed("snapshot_mismatch")
             book = frame["saved"]
-    if book is not None and book != data["book"]:
+    if (book is not None and book != data["book"]) or head != data["head"]:
         raise Failed("portfolio_mismatch")
     if data["active"] is not None:
         raise Failed("interrupted_no_automatic_retry")
@@ -559,6 +570,68 @@ def verify(folder):
         calls=total,
         replay="matched",
     )
+
+
+def compare_first(folder):
+    """Count dispatches before any hypothetical extra client could respond."""
+    from workday import DAY
+
+    verify(folder)
+    data = load(folder)
+    cycle = next(cycles(folder, data), None)
+    if cycle is None or cycle["input"]["previous"]["inbox"]:
+        raise Failed("no_initial_sample")
+    initial = cycle["input"]
+    members = initial["setup"]["members"]
+    plan = dict(
+        setup=initial["setup"],
+        now=initial["now"],
+        events=[
+            dict(
+                id=i + 1, name=m["name"], kind="task", at=initial["now"], text=m["task"]
+            )
+            for i, m in enumerate(members)
+        ],
+        notebooks=[dict(name=m["name"], notes=[]) for m in members],
+    )
+    names = {e["ticket"]: e["name"] for e in cycle["trace"] if e["kind"] == "start"}
+    with engine(DAY) as send:
+        f = send(plan)
+        for entry in cycle["trace"]:
+            if entry["kind"] != "finish":
+                continue
+            value = entry["value"]
+            result = value["result"]
+            desk = next(d for d in f["desks"] if d["name"] == names[result["ticket"]])
+            if not desk["ticket"]:
+                raise Failed("not_comparable")
+            submitted = dict(
+                result={**result, "ticket": desk["ticket"]},
+                memory=value["memory"],
+                after_s=0,
+            )
+            f = send(
+                dict(
+                    kind="finish",
+                    now=initial["now"],
+                    events=[],
+                    submissions=[submitted],
+                )
+            )
+        fields = ("author", "to", "text", "reply_to", "needs_reply")
+
+        def messages(frame):
+            return [tuple(m[k] for k in fields) for m in frame["letters"]]
+
+        if messages(f) != messages(cycle["output"]):
+            raise Failed("different_messages")
+        return dict(
+            shared_messages=len(f["letters"]),
+            prior_dispatches=f["calls"],
+            actual_calls=cycle["calls"],
+            outstanding_in_prior=[d["name"] for d in f["desks"] if d["ticket"]],
+            models_invoked_by_comparison=0,
+        )
 
 
 def report(folder, data):
@@ -577,7 +650,26 @@ def report(folder, data):
             "둘째 날에는 업무 날짜만 시험 시계로 옮겼습니다. 메시지 시각은 실제 호출 시각입니다.",
             "",
         ]
-    for i, c in enumerate(cycles(folder, data), 1):
+    history = list(cycles(folder, data))
+    numbers = {}
+    carried = []
+    seen = {}
+    serial = 0
+    for i, c in enumerate(history, 1):
+        pending = []
+        for m in c["output"]["letters"]:
+            if m["sent_in"]:
+                serial += 1
+                number = serial
+            else:
+                number = carried[m["id"] - 1]
+            numbers[i, m["id"]] = number
+            if m["read_in"]:
+                seen[number] = i
+            if not m["read_in"] or (m["needs_reply"] and not m["answered_by"]):
+                pending.append(number)
+        carried = pending
+    for i, c in enumerate(history, 1):
         f = c["output"]
         lines += [
             f"## {i}차 · {date_at(c['input']['now']):%Y-%m-%d %H:%M} KST · {c['calls']}회 · {f['status']}",
@@ -587,21 +679,41 @@ def report(folder, data):
             lines += [
                 f"- 커밋 {event['commit'][:8]} · {', '.join(event['areas']) or '관심 분야 외'}"
             ]
-        lines += ["", "| 담당 | 시작 시각 | 계기 | 전달한 기억 |", "|---|---|---|---|"]
+        lines += [
+            "",
+            "| 담당 | 실제 시작 시각 | 계기 | 전달한 기억 | 대화 번호 |",
+            "|---|---|---|---|---|",
+        ]
+        causes = {
+            "goal": "목표 수립",
+            "morning": "아침 후속 업무",
+            "commit": "커밋",
+            "question": "필수 질문",
+        }
         for entry in c["trace"]:
             if entry["kind"] == "start":
+                ids = ", ".join(str(numbers[i, k]) for k in entry["seen"]) or "없음"
                 lines.append(
-                    f"| {entry['name']} | {entry['at'][11:19]} | {', '.join(entry['reason'])} | {entry['notes']}건 |"
+                    f"| {entry['name']} | {entry['at'][11:19]} | {', '.join(causes[k] for k in entry['reason'])} | {entry['notes']}건 | {ids} |"
                 )
         lines += ["", "### 새 대화", ""]
         messages = [m for m in f["letters"] if m["sent_in"]]
         if not messages:
             lines += ["새로 보낸 말이 없습니다.", ""]
         for m in messages:
-            part = f"{m['reply_to']}번에 답글" if m["reply_to"] else "먼저 연락"
-            state = "수신 작업 처리" if m["read_in"] else "다음 업무에 전달"
+            num = numbers[i, m["id"]]
+            part = (
+                f"{numbers[i, m['reply_to']]}번에 답글"
+                if m["reply_to"]
+                else "먼저 연락"
+            )
+            state = (
+                f"{seen[num]}차 업무에서 처리"
+                if num in seen
+                else "다음 업무에 전달 예정"
+            )
             lines += [
-                f"**{m['id']}. {m['author']} → {m['to']}** · {part} · {state}",
+                f"**{num}. {m['author']} → {m['to']}** · {part} · {state}",
                 "",
                 block(m["text"]),
                 "",
@@ -646,7 +758,7 @@ def main():
     init.add_argument(
         "--demo", action="store_true", help="allow one isolated calendar advance"
     )
-    for name in ("tick", "tomorrow", "watch", "verify", "show"):
+    for name in ("tick", "tomorrow", "watch", "verify", "show", "compare"):
         cmd = commands.add_parser(name)
         cmd.add_argument("id")
     args = parser.parse_args()
@@ -656,6 +768,9 @@ def main():
     folder = location(args.id)
     if args.action == "verify":
         print(encode(verify(folder)))
+        return 0
+    if args.action == "compare":
+        print(encode(compare_first(folder)))
         return 0
     if args.action == "show":
         print(report(folder, load(folder)))
