@@ -173,14 +173,14 @@ class Profiles:
         if self.snapshot() != (self.group, self.routes):
             raise Failed("profile_changed")
 
-    def run(self, job, cancel):
+    def run(self, job, cancel, *, instructions=INSTRUCTIONS):
         member = self.actors[job["name"]]
         provider, model = self.routes[member["id"]]
         payload = {
             "agent": self.personas.identity(member),
             "history": [],
             "team_task": "thread",
-            "message": INSTRUCTIONS,
+            "message": instructions,
             "input": {k: v for k, v in job.items() if k != "ticket"},
         }
         return self.connect.run_client(
@@ -189,9 +189,9 @@ class Profiles:
 
 
 @contextlib.contextmanager
-def engine():
+def engine(binary=None):
     with subprocess.Popen(
-        [str(BINARY)],
+        [str(binary or BINARY)],
         cwd=ROOT,
         env={"LANG": "en_US.UTF-8"},
         stdin=subprocess.PIPE,
@@ -211,16 +211,18 @@ def engine():
             frame = json.loads(data)
             if frame["status"] not in {
                 "running",
+                "waiting",
                 "closed",
                 "limit",
                 "unanswered",
                 "unfinished",
             }:
                 raise Failed("rejected_" + frame["status"])
-            if frame["status"] != "running" and proc.wait(timeout=5):
+            if frame["status"] not in ("running", "waiting") and proc.wait(timeout=5):
                 raise Failed("engine_error")
             return frame
 
+        exchange.pid = proc.pid
         try:
             yield exchange
         finally:
