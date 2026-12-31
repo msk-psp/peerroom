@@ -64,6 +64,11 @@ class BridgeTests(unittest.TestCase):
             folder = next((Path(base) / "runs").iterdir())
             with patch.object(bridge, "Profiles", side_effect=AssertionError):
                 self.assertEqual(bridge.replay(folder), report)
+                text = (folder / "transcript.md").read_text()
+                self.assertEqual(text, bridge.markdown(folder, report))
+                self.assertIn("1번에 답글", text)
+                self.assertIn("미답변 0건", text)
+                self.assertIn("    가상 답", text)
             file = folder / "report.json"
             file.write_text(file.read_text().replace("가상 답", "변경"))
             with self.assertRaisesRegex(bridge.Failed, "replay_mismatch"):
@@ -114,6 +119,35 @@ class BridgeTests(unittest.TestCase):
         ]:
             with self.subTest(bad=bad[:35]), self.assertRaises(bridge.Failed):
                 bridge.decision(bad, 1)
+
+    def test_only_selected_context_reaches_each_provider(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        profiles = object.__new__(bridge.Profiles)
+        profiles.actors = {"미로": {"id": "local-id", "persona": "only mine"}}
+        profiles.routes = {"local-id": ("codex", "chosen-model")}
+        profiles.personas = SimpleNamespace(
+            identity=lambda a: {"persona": a["persona"]},
+            model_option=lambda m: {"model": m},
+        )
+        profiles.connect = SimpleNamespace(run_client=Mock(return_value=output()))
+        with bridge.engine() as send:
+            job = send(LocalClients.setup)["jobs"][0]
+        cancel = threading.Event()
+        profiles.run(job, cancel)
+        args, kwargs = profiles.connect.run_client.call_args
+        self.assertEqual(
+            (args[0], args[2], kwargs),
+            ("codex", None, dict(model="chosen-model", cancel=cancel)),
+        )
+        payload = args[1]
+        self.assertEqual(payload["agent"], {"persona": "only mine"})
+        self.assertEqual(payload["history"], [])
+        self.assertEqual(payload["input"]["task"], bridge.TASKS["미로"])
+        self.assertNotIn("ticket", payload["input"])
+        for private in ("local-id", bridge.TASKS["루나"], bridge.TASKS["테오"]):
+            self.assertNotIn(private, bridge.encode(payload))
 
     def test_no_message_and_budget_are_distinct(self):
         for done, status, calls in [(True, "closed", 3), (False, "limit", 12)]:

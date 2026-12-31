@@ -332,15 +332,98 @@ def live(profiles):
         record("end", status=frame["status"], calls=frame["calls"])
     with (folder / "report.json").open("x", encoding="utf8") as report:
         json.dump(frame, report, ensure_ascii=False, indent=2)
-    replay(folder)
+    verified = replay(folder)
+    with (folder / "transcript.md").open("x", encoding="utf8") as transcript:
+        transcript.write(markdown(folder, verified))
     return frame
+
+
+def events_for(folder):
+    return [
+        json.loads(line)
+        for line in (folder / "events.jsonl").read_text(encoding="utf8").splitlines()
+    ]
+
+
+def markdown(folder, verified):
+    """Render owner-only text. Model output stays literal, including Markdown links."""
+    events = events_for(folder)
+    begin = events[0]
+    started = dt.datetime.fromisoformat(begin["at"])
+    by_ticket = {e["result"]["ticket"]: e for e in events if e["event"] == "finish"}
+
+    def clock(event):
+        return event["at"][11:23]
+
+    def block(value):
+        return "\n".join("    " + line for line in value.split("\n"))
+
+    duration = (dt.datetime.fromisoformat(events[-1]["at"]) - started).total_seconds()
+    closed = verified["status"] == "closed"
+    status = "자율 종료" if closed else "중단"
+    letters = verified["letters"]
+    lines = [
+        "# Peer Core · 실행 기록",
+        "",
+        f"{started:%Y-%m-%d %H:%M:%S %z} · {duration:.1f}초 · {status} ({verified['status']})",
+        "",
+        f"모델 호출 {verified['calls']}/{begin['setup']['limit']}회 · "
+        f"메시지 {len(letters)}건 · 수신 처리 {sum(bool(m['read_in']) for m in letters)}건 · "
+        f"미답변 {sum(m['needs_reply'] and not m['answered_by'] for m in letters)}건",
+        "",
+        block(begin["setup"]["topic"]),
+        "",
+        "## 주고받은 말",
+        "",
+    ]
+    for m in letters:
+        sent = clock(by_ticket[m["sent_in"]])
+        action = f"{m['reply_to']}번에 답글" if m["reply_to"] else "먼저 연락"
+        received = f"작업 {m['read_in']}에서 처리" if m["read_in"] else "미처리"
+        lines += [
+            f"### {m['id']}. {m['author']} → {m['to']} · {sent}",
+            "",
+            f"{action} · {received}",
+            "",
+            block(m["text"]),
+            "",
+        ]
+    if not letters:
+        lines += ["발신한 메시지가 없습니다.", ""]
+    lines += [
+        "## 개별 작업 기록",
+        "",
+        "시작과 끝은 실행기가 기록한 현지 시각입니다. 메시지 번호는 각 작업을 시작할 때 전달된 범위입니다.",
+        "",
+        "| 작업 | 담당 | 시작 | 끝 | 받은 대화 내역 | 새 발신 |",
+        "| --- | --- | --- | --- | --- | --- |",
+    ]
+    for e in events:
+        if e["event"] == "start":
+            finish = by_ticket[e["ticket"]]
+            history = ", ".join(map(str, e["seen"])) or "없음"
+            sent = ", ".join(map(str, finish["sent"])) or "없음"
+            lines.append(
+                f"| {e['ticket']} | {e['name']} | {clock(e)} | {clock(finish)} | {history} | {sent} |"
+            )
+    lines += ["", "## 각자 남긴 마지막 결과", ""]
+    for desk in verified["desks"]:
+        name = desk["name"]
+        provider = begin["profiles"].get(name, {}).get("provider", "offline")
+        if provider not in CLIENTS:
+            provider = "offline"
+        lines += [
+            f"### {name} · {provider} · {desk['calls']}회",
+            "",
+            block(desk["work"]),
+            "",
+        ]
+    return "\n".join(lines)
 
 
 def replay(folder):
     """Replay accepted decisions through the native process without profiles or models."""
-    events = [
-        json.loads(line) for line in (folder / "events.jsonl").read_text().splitlines()
-    ]
+    events = events_for(folder)
     if (
         len(events) < 3
         or events[0]["event"] != "begin"
@@ -395,9 +478,17 @@ def main():
     mode.add_argument(
         "--replay", type=Path, metavar="RUN", help="verify a saved run offline"
     )
+    parser.add_argument(
+        "--markdown", action="store_true", help="print the verified replay as Markdown"
+    )
     args = parser.parse_args()
+    if args.markdown and not args.replay:
+        parser.error("--markdown requires --replay RUN")
     if args.replay:
         frame = replay(args.replay)
+        if args.markdown:
+            print(markdown(args.replay, frame), end="")
+            return 0 if frame["status"] == "closed" else 1
     else:
         profiles = Profiles()
         print(encode({"profiles": profiles.info, "core": fingerprint()}), flush=True)
