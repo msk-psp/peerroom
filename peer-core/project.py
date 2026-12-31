@@ -562,7 +562,7 @@ def cycles(folder, data):
         yield read(folder / f"cycle-{i:06d}.json")
 
 
-def replay_cycle(cycle, binary):
+def replay_cycle(cycle, binary, *, describe=None):
     total = 0
     with engine(binary) as send:
         frame = send(cycle["input"])
@@ -574,6 +574,10 @@ def replay_cycle(cycle, binary):
                     raise Failed("unexpected_start")
                 current = expected.pop(0)
                 job = current.get("job", current)
+                if describe is not None and any(
+                    entry.get(k) != v for k, v in describe(current).items()
+                ):
+                    raise Failed("context_mismatch")
                 if (
                     job["ticket"] != entry["ticket"]
                     or job["name"] != entry["name"]
