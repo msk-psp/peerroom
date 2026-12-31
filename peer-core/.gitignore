@@ -12,6 +12,7 @@
 /core/peer_day
 /core/peer_bench
 /core/peer_settle
+/core/peer_project
 /core/.blood/
 /runs/
 __pycache__/

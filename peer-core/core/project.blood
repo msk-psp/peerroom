@@ -1,0 +1,270 @@
+namespace peer_core
+
+// A clock sample is a UTC timestamp in milliseconds. Calendar rollover and
+// the morning review both use Korean local time, never the host's time zone.
+priv const DAY_MS: u64 = 86400000
+priv const KST_OFFSET: u64 = 32400000
+
+@derive(std.Json)
+priv struct Goal {
+    name: str
+    goal: str = ""
+    measure: str = ""
+    next_step: str = ""
+    due_day: u64 = 0
+    watch: Vec<str> = []
+    work: str = ""
+    notes: Vec<str> = []
+    changes: Vec<str> = []
+}
+
+@derive(std.Json)
+priv struct Portfolio {
+    day: u64
+    used: u64
+    cursor: u64
+    people: Vec<Goal>
+    inbox: Vec<DraftRecord>
+}
+
+@derive(std.Json)
+priv struct DraftRecord {
+    author: str
+    to: str
+    text: str
+    needs_reply: bool
+}
+
+@derive(std.Json)
+priv struct Scan {
+    setup: Setup
+    previous: Portfolio
+    now: u64
+    cursor: u64
+    areas: Vec<str>
+}
+
+@derive(std.Json)
+priv struct Objective {
+    goal: str
+    measure: str
+    next_step: str
+    watch: Vec<str>
+}
+
+@derive(std.Json)
+priv struct ProjectResult {
+    result: Completion
+    memory: str
+    plans: Vec<Objective>
+}
+
+@derive(std.Json)
+priv struct ProjectJob {
+    job: Job
+    plan: Goal
+    reasons: Vec<str>
+}
+
+@derive(std.Json)
+priv struct Progress {
+    status: str
+    calls: u64
+    jobs: Vec<ProjectJob>
+    letters: Vec<Letter>
+    saved: Portfolio
+}
+
+priv struct Project {
+    room: Room
+    now: u64
+    book: Portfolio
+    prior_day: u64
+    planning: Vec<bool>
+}
+
+priv fn area_ok(name: str) -> bool {
+    name == "core" || name == "tests" || name == "interface" ||
+    name == "guide" || name == "distribution" || name == "performance"
+}
+
+priv fn valid_portfolio(scan: Scan) -> bool {
+    let old = scan.previous
+    if !valid(scan.setup) || scan.setup.members.len() != 3 || scan.setup.limit != 12 ||
+        scan.now == 0 || scan.now > 253402300799999 || scan.cursor < old.cursor ||
+        old.used > 12 || old.people.len() != 3 || old.inbox.len() > 108 { return false }
+    if (scan.now + KST_OFFSET) / DAY_MS < old.day { return false }
+    for area in scan.areas { if !area_ok(area) { return false } }
+    for i in 0..old.people.len() {
+        let p = old.people[i]
+        if p.name != scan.setup.members[i].name || p.notes.len() > 5 { return false }
+        for note in p.notes { if !note_ok(note) { return false } }
+    }
+    true
+}
+
+priv fn project_open(scan: Scan) -> Project {
+    let book = scan.previous.clone()
+    book.day = (scan.now + KST_OFFSET) / DAY_MS
+    if book.day != scan.previous.day { book.used = 0 }
+    let room = open_room(scan.setup.clone())
+    room.calls = book.used
+    for i in 0..book.people.len() {
+        room.desks[i].work = book.people[i].work.clone()
+        room.desks[i].done = true
+        if scan.cursor > book.cursor {
+            for area in scan.areas {
+                let interested = book.people[i].goal.is_empty() || book.people[i].watch.contains(area)
+                if interested && !book.people[i].changes.contains(area) {
+                    book.people[i].changes.push(area.clone())
+                }
+            }
+        }
+    }
+    book.cursor = scan.cursor
+    // Local IDs are scoped to this scan. Previously delivered notes are never
+    // counted as new sends, and only the two endpoints can see them.
+    for item in book.inbox {
+        room.letters.push(Letter {
+            id: room.letters.len() + 1, author: item.author.clone(), to: item.to.clone(),
+            text: item.text.clone(), reply_to: 0, needs_reply: item.needs_reply, sent_in: 0
+        })
+    }
+    book.inbox.clear()
+    Project {
+        room: move room, book: move book, now: scan.now, prior_day: scan.previous.day,
+        planning: [false,false,false]
+    }
+}
+
+priv fn reasons(project: Project, i: u64) -> Vec<str> {
+    let d = project.room.desks[i]
+    let p = project.book.people[i]
+    let out: Vec<str> = []
+    if d.ticket != 0 { return out }
+    if p.goal.is_empty() { out.push("goal") }
+    if !p.changes.is_empty() { out.push("commit") }
+    if !p.next_step.is_empty() && p.due_day != 0 && p.due_day <= project.book.day &&
+        (project.now + KST_OFFSET) % DAY_MS >= 36000000 {
+        out.push("morning")
+    }
+    for m in project.room.letters {
+        if m.to == p.name && m.needs_reply && m.read_in == 0 && m.answered_by == 0 &&
+            (m.sent_in != 0 || project.prior_day < project.book.day) {
+            out.push("question")
+            break
+        }
+    }
+    out
+}
+
+priv fn project_poll(mut project: Project) -> Progress {
+    let jobs: Vec<ProjectJob> = []
+    let status = "closed"
+    for i in 0..project.book.people.len() {
+        let why = reasons(project,i)
+        if why.is_empty() { continue }
+        if project.room.calls >= project.room.setup.limit {
+            status = "limit"
+            continue
+        }
+        project.planning[i] = why.contains("goal") || why.contains("commit") || why.contains("morning")
+        let job = dispatch(mut project.room,i)
+        jobs.push(ProjectJob { job: move job, plan: project.book.people[i].clone(), reasons: move why })
+    }
+    for d in project.room.desks {
+        if d.ticket != 0 { status = "running" }
+    }
+    let saved = project.book.clone()
+    saved.used = project.room.calls
+    // Only actionable questions justify an immediate wake. A notice or an
+    // answer without a follow-up waits in the recipient's next normal input.
+    for m in project.room.letters {
+        let pending = m.needs_reply && m.answered_by == 0
+        if pending && status == "closed" { status = "unanswered" }
+        if pending || m.read_in == 0 {
+            saved.inbox.push(DraftRecord {
+                author: m.author.clone(), to: m.to.clone(), text: m.text.clone(), needs_reply: pending
+            })
+        }
+    }
+    Progress {
+        status: move status, calls: project.room.calls, jobs: move jobs,
+        letters: project.room.letters.clone(), saved: move saved
+    }
+}
+
+priv fn check_objective(old: Goal, objective: Objective) -> bool {
+    if !note_ok(objective.goal) || !note_ok(objective.measure) ||
+        (!objective.next_step.is_empty() && !note_ok(objective.next_step)) ||
+        objective.watch.len() > 3 { return false }
+    if !old.goal.is_empty() && (old.goal != objective.goal || old.measure != objective.measure) {
+        return false
+    }
+    for i in 0..objective.watch.len() {
+        if !area_ok(objective.watch[i]) { return false }
+        for j in 0..i {
+            if objective.watch[j] == objective.watch[i] { return false }
+        }
+    }
+    true
+}
+
+priv fn apply_project(mut project: Project, input: ProjectResult) -> str {
+    let r = input.result
+    if !r.done || r.ticket == 0 { return "invalid_result" }
+    if !input.memory.is_empty() && !note_ok(input.memory) { return "invalid_memory" }
+    for i in 0..project.book.people.len() {
+        if project.room.desks[i].ticket != r.ticket { continue }
+        let old = project.book.people[i]
+        if project.planning[i] {
+            if input.plans.len() != 1 || !check_objective(old,input.plans[0]) { return "invalid_goal" }
+        } else if !input.plans.is_empty() { return "mail_cannot_replan" }
+        for draft in r.mail {
+            if !input.memory.is_empty() && draft.text.contains(input.memory) { return "private_note" }
+            for note in old.notes {
+                if draft.text.contains(note) { return "private_note" }
+            }
+            for msg in project.room.letters {
+                if msg.to == old.name && msg.author != draft.to && draft.text.contains(msg.text) {
+                    return "private_mail"
+                }
+            }
+        }
+        let agenda = Agenda { name: old.name.clone(), notes: old.notes.clone() }
+        let issue = apply(mut project.room,i,r)
+        if !issue.is_empty() { return issue }
+        if project.planning[i] {
+            let p = input.plans[0]
+            project.book.people[i].goal = p.goal.clone()
+            project.book.people[i].measure = p.measure.clone()
+            project.book.people[i].watch = p.watch.clone()
+            project.book.people[i].next_step = p.next_step.clone()
+            project.book.people[i].due_day = if p.next_step.is_empty() { 0 } else { project.book.day + 1 }
+            project.book.people[i].changes.clear()
+            project.book.people[i].work = r.work.clone()
+        }
+        remember(mut agenda,input.memory)
+        project.book.people[i].notes = agenda.notes.clone()
+        project.planning[i] = false
+        return ""
+    }
+    "stale_ticket"
+}
+
+pub fn project_cycle() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let scan: Scan = std.json.decode(read_frame()?)?
+    if !valid_portfolio(scan) { return reject("invalid_portfolio")? }
+    let project = project_open(scan)
+    loop {
+        let frame = project_poll(mut project)
+        std.sys.Stdio.write_out(std.json.encode(frame))?
+        std.sys.Stdio.write_out("\n")?
+        if frame.status != "running" { return 0 }
+        let input = read_frame()?
+        if input.is_empty() { return 0 }
+        let result: ProjectResult = std.json.decode(input)?
+        let issue = apply_project(mut project,result)
+        if !issue.is_empty() { return reject(issue)? }
+    }
+}
