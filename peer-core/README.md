@@ -19,7 +19,9 @@ Blood 프로세스 하나가 각자의 업무와 1:1 대화를 관리한다. Pyt
 python3 -m unittest -v test_bridge test_workday test_project test_initiative test_growth
 ```
 
-위 검사는 실제 모델과 Peer 계정을 쓰지 않는다. 실사용에는 이 Mac에 설치된 `~/.local/bin/agent-peer`의 프로필별 제공자 선택과 격리된 스레드 실행 기능, 선택한 각 CLI의 로그인이 필요하다. 이 브랜치의 기반인 Peer Room 1.3.1 소스만으로는 실사용 의존성이 충족되지 않는다. 이전 실행기로 우회하지 않는다.
+위 검사는 실제 모델과 Peer 계정을 쓰지 않는다. 저장소 루트에서 `pytest`를 실행할 때 아직 빌드하지 않은 Blood 실행 파일에 의존하는 테스트는 필요한 파일명을 표시하고 건너뛴다. Peer Core 전체 검증은 위 빌드와 `unittest` 명령으로 실행한다.
+
+실사용에는 이 Mac에 설치된 `~/.local/bin/agent-peer`의 프로필별 제공자 선택과 격리된 스레드 실행 기능, 선택한 각 CLI의 로그인이 필요하다. 이 브랜치의 기반인 Peer Room 1.3.1 소스만으로는 실사용 의존성이 충족되지 않는다. 이전 실행기로 우회하지 않는다.
 
 ```sh
 python3 -IB bridge.py --check
