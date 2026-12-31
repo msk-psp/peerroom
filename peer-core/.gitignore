@@ -1,0 +1,15 @@
+.blood/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+/peer_core
+/.tools/
+/core/peer_core
+/core/.blood/
+/runs/
+__pycache__/
+*.pyc

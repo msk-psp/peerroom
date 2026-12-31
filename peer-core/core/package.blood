@@ -1,0 +1,6 @@
+Package {
+    name: "peer_core"
+    version: "0.1.0"
+    entry: "peer_core.main"
+    caps: [.Stdio]
+}

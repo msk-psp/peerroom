@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+root=$(pwd -P)
+tool="$root/.tools/home/.blood/bin/blood"
+if [ ! -x "$tool" ]; then
+    tool=$(command -v blood) || { echo "Install Blood v0.0.28 first." >&2; exit 1; }
+    cd core
+    exec "$tool" "$@"
+fi
+mkdir -p "$root/.tools/tmp"
+cd core
+exec env -i HOME="$root/.tools/home" TMPDIR="$root/.tools/tmp" \
+    PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=en_US.UTF-8 \
+    BLOOD_TOOLCHAIN=local BLOOD_CALLS=off BLOOD_TOOLCHAIN_AUTO=0 "$tool" "$@"

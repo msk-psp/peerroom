@@ -1,0 +1,131 @@
+namespace peer_core
+
+priv fn example(limit: u64) -> Room {
+    open_room(Setup {
+        topic: "공통 주제", limit: limit,
+        members: [
+            Member { name: "A", task: "A-only", contacts: ["B","C"], may_start: true },
+            Member { name: "B", task: "B-only", contacts: ["A","C"], may_start: true },
+            Member { name: "C", task: "C-only", contacts: ["A","B"], may_start: true }
+        ]
+    })
+}
+
+priv fn quiet(ticket: u64) -> Completion {
+    Completion { ticket: ticket, work: "finished $ticket", done: true, mail: [] }
+}
+
+priv fn letter(to: str, text: str, reply_to: u64, needs_reply: bool) -> Draft {
+    Draft { to: to.clone(), text: text.clone(), reply_to: reply_to, needs_reply: needs_reply }
+}
+
+priv fn send_one(ticket: u64, move draft: Draft) -> Completion {
+    Completion { ticket: ticket, work: "private $ticket", done: true, mail: [move draft] }
+}
+
+test "independent work requires no scripted turns or messages" (seed: u64) {
+    let room = example(12)
+    let first = schedule(mut room)
+    assert first.jobs.len() == 3
+    for job in first.jobs {
+        assert job.history.is_empty() && job.work.is_empty()
+        let name = job.name
+        assert job.task == "$name-only"
+    }
+    for t in 0..3 {
+        let id = 1 + ((seed % 3 + t) % 3)
+        assert complete(mut room, quiet(id)) == ""
+        let frame = schedule(mut room)
+        assert frame.jobs.is_empty()
+        if t < 2 { assert frame.status == "running" }
+    }
+    assert state(room) == "closed" && room.calls == 3
+}
+
+test "concurrent delivery never counts a stale finish as receipt" {
+    let room = example(12)
+    let first = schedule(mut room)
+    assert first.jobs.len() == 3
+    assert complete(mut room, send_one(1,letter("B","질문",0,true))) == ""
+    assert schedule(mut room).jobs.is_empty()
+    assert complete(mut room, quiet(3)) == ""
+    assert complete(mut room, quiet(2)) == ""
+    let next = schedule(mut room)
+    assert next.jobs.len() == 1 && next.jobs[0].name == "B"
+    assert next.jobs[0].work == "finished 2" && next.jobs[0].history.len() == 1
+    assert next.letters[0].read_in == 0
+    assert complete(mut room, send_one(4,letter("A","답변",1,false))) == ""
+    let final_job = schedule(mut room)
+    assert final_job.jobs.len() == 1 && final_job.jobs[0].name == "A"
+    assert final_job.jobs[0].work == "private 1"
+    assert final_job.letters[0].answered_by == 2 && final_job.letters[0].read_in == 4
+    assert complete(mut room, quiet(5)) == ""
+    assert state(room) == "closed" && room.letters[1].read_in == 5
+}
+
+test "private messages never reach a third party" {
+    let room = example(12)
+    let initial = schedule(mut room)
+    assert initial.status == "running"
+    assert complete(mut room, send_one(1,letter("B","AB only",0,false))) == ""
+    let more = quiet(3)
+    more.done = false
+    assert complete(mut room, more) == ""
+    let frame = schedule(mut room)
+    assert frame.jobs[0].history.is_empty() && frame.jobs[0].name == "C"
+    assert !std.json.encode(frame.jobs[0]).contains("private 1")
+    assert complete(mut room, send_one(4,letter("A","leak",1,false))) == "wrong_parent"
+    assert complete(mut room, send_one(2,letter("A","early",1,false))) == "unseen_parent"
+}
+
+test "only an answer to the actual request resolves it" {
+    let room = example(12)
+    let batch = schedule(mut room)
+    assert batch.calls == 3
+    let asks = quiet(1)
+    asks.mail = [letter("B","first",0,true),letter("B","second",0,true)]
+    assert complete(mut room, asks) == ""
+    assert complete(mut room, quiet(2)) == ""
+    assert complete(mut room, quiet(3)) == ""
+    let job = schedule(mut room)
+    assert job.jobs[0].history.len() == 2
+    assert complete(mut room, send_one(4,letter("A","only second",2,false))) == ""
+    let wake = schedule(mut room)
+    assert wake.letters[0].answered_by == 0 && wake.letters[1].answered_by == 3
+    assert complete(mut room, quiet(5)) == ""
+    assert state(room) == "unanswered"
+}
+
+test "contacts, reply-only profiles and replayed tickets fail closed" {
+    let room = example(12)
+    room.setup.members[1].contacts = ["C"]
+    room.setup.members[2].may_start = false
+    let initial = schedule(mut room)
+    assert initial.jobs[0].contacts.len() == 1
+    let mixed = quiet(1)
+    mixed.mail = [letter("C","valid",0,false),letter("B","denied",0,false)]
+    assert complete(mut room, mixed) == "contact_denied"
+    assert room.letters.is_empty() && room.desks[0].work.is_empty()
+    assert complete(mut room, send_one(1,letter("A","me",0,false))) == "contact_denied"
+    assert complete(mut room, send_one(3,letter("A","unsolicited",0,false))) == "reply_only"
+    assert complete(mut room, quiet(1)) == ""
+    assert complete(mut room, quiet(1)) == "stale_ticket"
+    assert complete(mut room, quiet(0)) == "stale_ticket"
+}
+
+test "limits and bad setups cannot masquerade as autonomous completion" {
+    let room = example(3)
+    assert valid(room.setup)
+    let initial = schedule(mut room)
+    assert initial.calls == 3
+    assert complete(mut room, quiet(2)) == ""
+    assert complete(mut room, quiet(3)) == ""
+    assert complete(mut room, send_one(1,letter("B","new",0,false))) == ""
+    let last = schedule(mut room)
+    assert last.status == "limit" && last.jobs.is_empty()
+    room.setup.limit = 13
+    assert !valid(room.setup)
+    room.setup.limit = 10
+    room.setup.members[2].name = "B"
+    assert !valid(room.setup)
+}
