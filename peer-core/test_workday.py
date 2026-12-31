@@ -167,3 +167,27 @@ class Recovery(unittest.TestCase):
                 ),
                 3,
             )
+
+    def test_only_one_explicit_mail_allowance_and_no_new_work(self):
+        def ping(job, stop, *, instructions):
+            target = "루나" if job["name"] == "미로" else "미로"
+            m = dict(
+                to=target, text=f"update {job['ticket']}", reply_to=0, needs_reply=False
+            )
+            return w.encode(
+                dict(done=True, after_s=0, mail=[m], work="result", memory="")
+            )
+
+        self.clients.run = ping
+        folder = w.create(self.clients, self.first[:1])
+        first = w.run(folder, self.clients)
+        self.assertEqual((first["calls"], first["status"]), (12, "limit"))
+        with self.assertRaisesRegex(w.Failed, "session_ended"):
+            w.run(folder, self.clients)
+        with self.assertRaisesRegex(w.Failed, "no_new_work"):
+            w.run(folder, self.clients, extend=True, extra=self.first)
+        final = w.run(folder, self.clients, extend=True)
+        self.assertEqual((final["calls"], final["status"]), (18, "limit"))
+        self.assertEqual([m["id"] for m in final["letters"]], list(range(1, 19)))
+        with self.assertRaisesRegex(w.Failed, "extension_denied"):
+            w.run(folder, self.clients, extend=True)

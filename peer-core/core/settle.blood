@@ -1,0 +1,45 @@
+namespace peer_core
+
+// Only this explicit entry point accepts a one-time owner request after a full
+// 12 calls. Existing decisions, identities, work and counters stay intact.
+priv fn finish_mail(mut day: Day, input: Signal) -> str {
+    if input.kind != "extend" {
+        if day.room.setup.limit > 12 && input.kind == "append" { return "no_new_work" }
+        return advance_day(mut day,input)
+    }
+    if day.room.calls != 12 || day.room.setup.limit != 12 || !day.queue.is_empty() ||
+        input.now < day.now || input.now > 253402300799999 ||
+        !input.submissions.is_empty() || !input.events.is_empty() {
+        return "extension_denied"
+    }
+    for d in day.room.desks {
+        if d.ticket != 0 { return "extension_denied" }
+    }
+    let unread = false
+    for m in day.room.letters {
+        if m.read_in == 0 { unread = true }
+    }
+    if !unread { return "extension_denied" }
+    day.room.setup.limit = 18
+    day.now = input.now
+    ""
+}
+
+pub fn settle_mail() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let plan: Plan = std.json.decode(read_frame()?)?
+    if !valid_plan(plan) { return reject("invalid_plan")? }
+    let day = open_day(plan)
+    loop {
+        let frame = poll_day(mut day)
+        std.sys.Stdio.write_out(std.json.encode(frame))?
+        std.sys.Stdio.write_out("\n")?
+        let at_limit = frame.status == "limit" && day.room.setup.limit == 12
+        if !at_limit && frame.status != "running" && frame.status != "waiting" { return 0 }
+        let data = read_frame()?
+        if data.is_empty() { return 0 }
+        let signal: Signal = std.json.decode(data)?
+        if at_limit != (signal.kind == "extend") { return reject("extension_denied")? }
+        let issue = finish_mail(mut day, signal)
+        if !issue.is_empty() { return reject(issue)? }
+    }
+}

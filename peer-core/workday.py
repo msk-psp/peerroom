@@ -37,6 +37,7 @@ from bridge import (
 )
 
 DAY = ROOT / "core/peer_day"
+SETTLE = ROOT / "core/peer_settle"
 RUNS = ROOT / "runs"
 TOPIC = "가상의 Peer 승인 알림에서 사용자가 ‘10분 뒤 다시 알림’을 선택할 수 있다. 오래된 알림으로 잘못 승인하는 일을 막고 싶다."
 ROLES = {
@@ -247,7 +248,7 @@ def create(profiles, items, previous=None):
     if previous:
         past = load(folder_for(previous))
         check_owner(past, profiles)
-        with engine(DAY) as send:
+        with runtime(past) as send:
             frame, _ = restore(past, send)
         if frame["status"] != "closed":
             raise Failed("previous_not_closed")
@@ -311,12 +312,44 @@ def restore(data, send):
     return frame, {k: v for k, v in active.items() if k not in issued}
 
 
-def run(folder, profiles, *, checkpoint=False, extra=None, seconds=420, listen=False):
-    with locked(folder), engine(DAY) as send:
+def runtime(data, extend=False):
+    if not extend and "settle_core" not in data:
+        return engine(DAY)
+    fingerprint = hashlib.sha256(SETTLE.read_bytes()).hexdigest()
+    if "settle_core" in data and data["settle_core"] != fingerprint:
+        raise Failed("different_settlement_binary")
+    return engine(SETTLE, hold_limit=True)
+
+
+def run(
+    folder,
+    profiles,
+    *,
+    checkpoint=False,
+    extra=None,
+    seconds=420,
+    listen=False,
+    extend=False,
+):
+    with locked(folder), contextlib.ExitStack() as stack:
         data = load(folder)
+        if (extend or "settle_core" in data) and (extra is not None or listen):
+            raise Failed("no_new_work")
         check_owner(data, profiles)
+        if extend:
+            if data["status"] != "limit" or "settle_core" in data:
+                raise Failed("extension_denied")
+            before = inspect_day(folder)
+            if (
+                before["status"] != "limit"
+                or before["calls"] != 12
+                or before["pending"]
+                or not any(not m["read_in"] for m in before["letters"])
+            ):
+                raise Failed("extension_denied")
+        send = stack.enter_context(runtime(data, extend))
         frame, unissued = restore(data, send)
-        if frame["status"] not in ("waiting", "running"):
+        if not extend and frame["status"] not in ("waiting", "running"):
             raise Failed("session_ended")
         inflight = {d["ticket"] for d in frame["desks"] if d["ticket"]}
         if inflight - set(unissued):
@@ -361,6 +394,8 @@ def run(folder, profiles, *, checkpoint=False, extra=None, seconds=420, listen=F
             start = time.perf_counter_ns()
             frame = send(signal)
             elapsed = time.perf_counter_ns() - start
+            if kind == "extend":
+                data["settle_core"] = hashlib.sha256(SETTLE.read_bytes()).hexdigest()
             log.append(
                 dict(
                     op="signal",
@@ -409,7 +444,10 @@ def run(folder, profiles, *, checkpoint=False, extra=None, seconds=420, listen=F
 
         with ThreadPoolExecutor(max_workers=len(TASKS)) as pool:
             try:
-                persist()
+                if extend:
+                    submit("extend")
+                else:
+                    persist()
                 if listen:
                     threading.Thread(target=read_events, daemon=True).start()
                 if extra is not None:
@@ -472,7 +510,7 @@ def log_time(data):
 
 def inspect_day(folder, write=False):
     data = load(folder)
-    with engine(DAY) as send:
+    with runtime(data) as send:
         frame, _ = restore(data, send)
     if write:
         save(folder / "transcript.md", transcript(data, frame))
@@ -493,7 +531,7 @@ def transcript(data, frame):
     lines = [
         "# Peer Core · 업무 기록",
         "",
-        f"상태 {data['status']} · 모델 호출 {frame['calls']}/12회 · 메시지 {len(frame['letters'])}건",
+        f"상태 {data['status']} · 모델 호출 {frame['calls']}/{18 if 'settle_core' in data else 12}회 · 메시지 {len(frame['letters'])}건",
         "",
         quote(data["plan"]["setup"]["topic"]),
         "",
@@ -557,6 +595,11 @@ def main():
     )
     mode.add_argument("--resume", metavar="ID", help="continue the same day and budget")
     mode.add_argument(
+        "--finish-mail",
+        metavar="ID",
+        help="owner-authorized only, one extra allowance of six calls on unread mail",
+    )
+    mode.add_argument(
         "--next",
         metavar="ID",
         help="new assignments from stdin, same scope, notes only",
@@ -593,8 +636,8 @@ def main():
         )
         profiles = Profiles()
         folder = (
-            folder_for(args.resume)
-            if args.resume
+            folder_for(args.resume or args.finish_mail)
+            if args.resume or args.finish_mail
             else create(profiles, EXAMPLE if items is None else items, args.next)
         )
         print(folder, flush=True)
@@ -602,8 +645,9 @@ def main():
             folder,
             profiles,
             checkpoint=args.checkpoint,
-            extra=items if args.resume else None,
+            extra=items if args.resume or args.finish_mail else None,
             listen=args.listen,
+            extend=bool(args.finish_mail),
         )
     print(
         encode(

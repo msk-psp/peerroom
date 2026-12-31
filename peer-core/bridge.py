@@ -100,7 +100,7 @@ def decision(raw, ticket):
             not isinstance(item, dict)
             or item.keys() != {"to", "text", "reply_to", "needs_reply"}
             or type(item["reply_to"]) is not int
-            or not 0 <= item["reply_to"] <= 36
+            or not 0 <= item["reply_to"] <= 54
             or type(item["needs_reply"]) is not bool
             or item["to"] not in tuple(TASKS)
         ):
@@ -189,7 +189,7 @@ class Profiles:
 
 
 @contextlib.contextmanager
-def engine(binary=None):
+def engine(binary=None, *, hold_limit=False):
     with subprocess.Popen(
         [str(binary or BINARY)],
         cwd=ROOT,
@@ -218,7 +218,14 @@ def engine(binary=None):
                 "unfinished",
             }:
                 raise Failed("rejected_" + frame["status"])
-            if frame["status"] not in ("running", "waiting") and proc.wait(timeout=5):
+            pending_grant = (
+                hold_limit and frame["status"] == "limit" and frame["calls"] == 12
+            )
+            if (
+                frame["status"] not in ("running", "waiting")
+                and not pending_grant
+                and proc.wait(timeout=5)
+            ):
                 raise Failed("engine_error")
             return frame
 

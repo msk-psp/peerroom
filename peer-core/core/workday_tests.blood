@@ -131,3 +131,25 @@ test "new work cannot reset the session budget" {
     assert advance_day(mut day,submit(3200,send_one(3,letter("A","late",0,false)),"C")) == ""
     assert poll_day(mut day).status == "limit"
 }
+
+test "one explicit extra allowance only at a stopped mailbox with unread mail" {
+    let plan = work_plan()
+    let day = open_day(plan)
+    let grant = clock_event(5000)
+    grant.kind = "extend"
+    assert finish_mail(mut day,grant) == "extension_denied"
+    day.queue = []
+    day.room.calls = 11
+    day.room.desks[0].ticket = 12
+    day.room.calls += 1
+    assert finish_mail(mut day,grant) == "extension_denied"
+    assert finish_mail(mut day,submit(4500,send_one(12,letter("B","one",0,true)),"")) == ""
+    assert poll_day(mut day).status == "limit"
+    assert finish_mail(mut day,grant) == ""
+    let next = poll_day(mut day)
+    assert next.jobs.len() == 1 && next.jobs[0].job.ticket == 13
+    assert day.room.setup.limit == 18 && day.room.letters.len() == 1
+    assert finish_mail(mut day,grant) == "extension_denied"
+    grant.kind = "append"
+    assert finish_mail(mut day,grant) == "no_new_work"
+}
