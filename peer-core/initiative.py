@@ -211,6 +211,7 @@ def verify(folder):
     if data["active"] is not None:
         raise Failed("interrupted_no_automatic_retry")
     total, messages, read, questions, answered = 0, 0, 0, 0, 0
+    choices, rests, initiators = 0, 0, {}
     prior = data["seed"]
     status = "new"
     prior_time = 0
@@ -232,7 +233,26 @@ def verify(folder):
             or count > packet["allowance"]
         ):
             raise Failed("calls_mismatch")
+        starts = {
+            event["ticket"]: event
+            for event in cycle["trace"]
+            if event["kind"] == "start"
+        }
+        for event in cycle["trace"]:
+            if event["kind"] != "finish":
+                continue
+            value = event["value"]
+            start = starts[value["result"]["ticket"]]
+            if value["ideas"]:
+                if start["reason"] != "self" or start["seen"]:
+                    raise Failed("unexpected_self_input")
+                choices += 1
+                rests += int(not value["ideas"][0]["task"])
+            elif start["reason"] != "message" or not start["seen"]:
+                raise Failed("missing_contact")
         for m in frame["letters"]:
+            if not m["reply_to"]:
+                initiators[m["author"]] = initiators.get(m["author"], 0) + 1
             messages += 1
             read += int(m["read_in"] > 0)
             questions += int(m["needs_reply"])
@@ -252,6 +272,9 @@ def verify(folder):
         checks=data["checks"],
         cycles=data["index"],
         calls=total,
+        self_checks=choices,
+        rests=rests,
+        initiators=initiators,
         messages=messages,
         read=read,
         questions=questions,

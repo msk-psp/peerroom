@@ -4,6 +4,7 @@ from contextlib import redirect_stdout
 import io
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -107,6 +108,9 @@ class Initiative(unittest.TestCase):
                 checks=1,
                 cycles=1,
                 calls=5,
+                self_checks=3,
+                rests=1,
+                initiators={"미로": 1},
                 messages=2,
                 read=2,
                 questions=1,
@@ -118,6 +122,64 @@ class Initiative(unittest.TestCase):
             (self.folder / "initiative.json").stat().st_mode & 0o777, 0o600
         )
         self.git.assert_not_called()
+
+    def test_watch_sleeps_until_next_choice_and_only_wakes_due_people(self):
+        waits = []
+
+        def advance(seconds):
+            waits.append(seconds)
+            if len(waits) == 2:
+                raise KeyboardInterrupt()
+            self.clock.return_value += int(1000 * seconds)
+
+        with (
+            patch.object(ai.sys, "argv", ["initiative.py", "watch", self.folder.name]),
+            patch.object(ai, "Profiles", return_value=self.client),
+            patch.object(ai.os, "umask"),
+            patch.object(ai, "time", SimpleNamespace(sleep=advance)),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            ai.main()
+        self.assertEqual(waits, [1800, 900])
+        report = ai.verify(self.folder)
+        self.assertEqual(
+            (report["cycles"], report["self_checks"], report["rests"]), (2, 4, 1)
+        )
+        self.assertEqual(
+            [j["name"] for j in self.client.jobs[5:] if j["discovery"]], ["미로"]
+        )
+        self.git.assert_not_called()
+
+    def test_two_independent_contacts_never_see_each_others_question(self):
+        def converse(job, cancel, *, instructions):
+            name = job["name"]
+            if job["discovery"]:
+                requests = (
+                    []
+                    if name != "루나"
+                    else [
+                        mail(other, "for " + other, request=True)
+                        for other in ("미로", "테오")
+                    ]
+                )
+                return bridge.encode(choice(mail=requests))
+            if name == "루나":
+                return bridge.encode(output(work="combined"))
+            self.assertEqual([m["text"] for m in job["history"]], ["for " + name])
+            return bridge.encode(
+                output(mail=[mail("루나", "from " + name, job["history"][0]["id"])])
+            )
+
+        self.client.run = converse
+        frame = ai.tick(self.folder, self.client)
+        self.assertEqual(frame["status"], "closed")
+        report = ai.verify(self.folder)
+        self.assertEqual(report["initiators"], {"루나": 2})
+        self.assertEqual((report["answered"], report["read"]), (2, 4))
+        self.assertEqual(
+            {p["name"] for p in frame["saved"][1]["links"]}, {"미로", "테오"}
+        )
+        self.assertEqual(frame["saved"][1]["work"], "combined")
 
     def test_due_restart_uses_only_owned_memory_and_silences_empty_ticks(self):
         first = ai.tick(self.folder, self.client)
