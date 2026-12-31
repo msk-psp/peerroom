@@ -93,8 +93,8 @@ test "FYI and final answer sleep until work; a question activates only its recip
     scan.now += DAY_MS
     let next = project_open(scan)
     let resumed = project_poll(mut next)
-    assert resumed.jobs[0].job.history[1].text == "decision"
-    assert resumed.jobs[0].job.history[1].to == "A"
+    assert resumed.jobs[0].job.history.len() == 1 && resumed.jobs[0].job.history[0].text == "decision"
+    assert resumed.jobs[1].job.history.is_empty()
     assert resumed.jobs[2].job.history[0].text == "notice"
 }
 

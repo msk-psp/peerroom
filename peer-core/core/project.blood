@@ -170,6 +170,13 @@ priv fn project_poll(mut project: Project) -> Progress {
         }
         project.planning[i] = why.contains("goal") || why.contains("commit") || why.contains("morning")
         let job = dispatch(mut project.room,i)
+        // Carry only the recipient's pending delivery across scans. The sender
+        // saw its own output already and does not need it returned every day.
+        let visible: Vec<Letter> = []
+        for m in job.history {
+            if m.sent_in != 0 || m.to == job.name { visible.push(m.clone()) }
+        }
+        job.history = move visible
         jobs.push(ProjectJob { job: move job, plan: project.book.people[i].clone(), reasons: move why })
     }
     for d in project.room.desks {
