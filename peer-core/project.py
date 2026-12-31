@@ -360,25 +360,80 @@ def require_current(data, profiles):
         raise Failed("wrong_branch")
 
 
-def reserve():
-    # A demo's calendar advance or a fresh project must not reset the real budget.
+def usage():
+    # Call only under the RUNS lock. Never use a supplied or simulated clock.
     path = RUNS / ".project-usage.json"
     date = date_at(millis()).date().isoformat()
+    current = read(path) if path.exists() else {"day": date, "used": 0}
+    if current["day"] < date:
+        current = dict(day=date, used=0)
+    if (
+        current["day"] != date
+        or type(current["used"]) is not int
+        or not 0 <= current["used"] <= 24
+    ):
+        raise Failed("daily_limit")
+    return path, current
+
+
+def allowance(scope, extra):
+    # The explicit one-off increase belongs to one cycle, never to watch,
+    # another ID, a second run on that day, or the next real Korean day.
     with locked(RUNS):
-        current = read(path) if path.exists() else {"day": date, "used": 0}
-        if current["day"] < date:
-            current = dict(day=date, used=0)
-        if (
-            current["day"] != date
-            or type(current["used"]) is not int
-            or not 0 <= current["used"] < 12
-        ):
+        path, current = usage()
+        if extra:
+            if (
+                not scope
+                or type(extra) is not int
+                or not 1 <= extra <= 12
+                or "extra" in current
+            ):
+                raise Failed("extension_denied")
+            current["extra"] = dict(scope=scope, count=extra)
+            save(path, encode(current))
+        return min(12, max(0, 12 + extra - current["used"])), current["day"]
+
+
+def reserve(scope=None, day=None):
+    with locked(RUNS):
+        path, current = usage()
+        grant = current.get("extra", {})
+        limit = 12
+        if scope and grant.get("scope") == scope and current["day"] == day:
+            count = grant["count"]
+            if type(count) is not int or not 1 <= count <= 12:
+                raise Failed("invalid_extension")
+            limit += count
+        if (day and current["day"] != day) or current["used"] >= limit:
             raise Failed("daily_limit")
         current["used"] += 1
         save(path, encode(current))
 
 
 def drive(data, cycle, profiles, send, persist, seconds):
+    def prepare(assignment):
+        item, instructions = context(assignment)
+        summary = dict(
+            reason=item["reasons"], notes=len(item["notes"]), changes=item["changes"]
+        )
+        return item, instructions, summary
+
+    return drive_models(
+        cycle,
+        profiles,
+        send,
+        persist,
+        seconds,
+        current=lambda: require_current(data, profiles),
+        prepare=prepare,
+        parse=parse_answer,
+        charge=reserve,
+    )
+
+
+def drive_models(
+    cycle, profiles, send, persist, seconds, *, current, prepare, parse, charge
+):
     frame = send(cycle["input"])
     returned = queue.Queue()
     running = {}
@@ -388,20 +443,18 @@ def drive(data, cycle, profiles, send, persist, seconds):
         try:
             while frame["status"] == "running":
                 for assignment in frame["jobs"]:
-                    require_current(data, profiles)
-                    item, instructions = context(assignment)
+                    current()
+                    item, instructions, summary = prepare(assignment)
                     event = dict(
                         kind="start",
                         at=now(),
                         ticket=item["ticket"],
                         name=item["name"],
-                        reason=item["reasons"],
-                        notes=len(item["notes"]),
-                        changes=item["changes"],
+                        **summary,
                         seen=[m["id"] for m in item["history"]],
                         signature=digest(assignment),
                     )
-                    reserve()
+                    charge()
                     cycle["trace"].append(event)
                     persist()
                     print(
@@ -420,8 +473,8 @@ def drive(data, cycle, profiles, send, persist, seconds):
                 except queue.Empty:
                     raise Failed("deadline") from None
                 assignment = running.pop(done)
-                result = parse_answer(done.result(), assignment)
-                require_current(data, profiles)
+                result = parse(done.result(), assignment)
+                current()
                 first = len(frame["letters"])
                 frame = send(result)
                 cycle["trace"].append(
@@ -509,6 +562,43 @@ def cycles(folder, data):
         yield read(folder / f"cycle-{i:06d}.json")
 
 
+def replay_cycle(cycle, binary):
+    total = 0
+    with engine(binary) as send:
+        frame = send(cycle["input"])
+        active = {}
+        expected = list(frame["jobs"])
+        for entry in cycle["trace"]:
+            if entry["kind"] == "start":
+                if not expected:
+                    raise Failed("unexpected_start")
+                current = expected.pop(0)
+                job = current.get("job", current)
+                if (
+                    job["ticket"] != entry["ticket"]
+                    or job["name"] != entry["name"]
+                    or entry["seen"] != [m["id"] for m in job["history"]]
+                    or digest(current) != entry["signature"]
+                ):
+                    raise Failed("input_mismatch")
+                active[entry["ticket"]] = current
+                total += 1
+            elif entry["kind"] == "finish":
+                ticket = entry["value"]["result"]["ticket"]
+                if expected or ticket not in active:
+                    raise Failed("unknown_ticket")
+                del active[ticket]
+                frame = send(entry["value"])
+                if digest(frame) != entry["signature"]:
+                    raise Failed("output_mismatch")
+                expected = list(frame["jobs"])
+            else:
+                raise Failed("unknown_entry")
+        if expected or active or frame != cycle["output"]:
+            raise Failed("snapshot_mismatch")
+        return frame["saved"], total
+
+
 def verify(folder):
     data = load(folder)
     book = None
@@ -527,37 +617,8 @@ def verify(folder):
             raise Failed("event_mismatch")
         if cycle["events"]:
             head = cycle["events"][-1]["commit"]
-        with engine(BIN) as send:
-            frame = send(cycle["input"])
-            active = {}
-            expected = list(frame["jobs"])
-            for entry in cycle["trace"]:
-                if entry["kind"] == "start":
-                    if not expected:
-                        raise Failed("unexpected_start")
-                    current = expected.pop(0)
-                    if (
-                        current["job"]["ticket"] != entry["ticket"]
-                        or current["job"]["name"] != entry["name"]
-                        or digest(current) != entry["signature"]
-                    ):
-                        raise Failed("input_mismatch")
-                    active[entry["ticket"]] = current
-                    total += 1
-                elif entry["kind"] == "finish":
-                    ticket = entry["value"]["result"]["ticket"]
-                    if expected or ticket not in active:
-                        raise Failed("unknown_ticket")
-                    del active[ticket]
-                    frame = send(entry["value"])
-                    if digest(frame) != entry["signature"]:
-                        raise Failed("output_mismatch")
-                    expected = list(frame["jobs"])
-                else:
-                    raise Failed("unknown_entry")
-            if expected or active or frame != cycle["output"]:
-                raise Failed("snapshot_mismatch")
-            book = frame["saved"]
+        book, count = replay_cycle(cycle, BIN)
+        total += count
     if (book is not None and book != data["book"]) or head != data["head"]:
         raise Failed("portfolio_mismatch")
     if data["active"] is not None:
