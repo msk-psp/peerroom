@@ -5,6 +5,8 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -129,9 +131,46 @@ class Recovery(unittest.TestCase):
         broken.run = lambda *a, **kw: "invalid"
         with self.assertRaises(ValueError):
             w.run(self.folder, broken)
+        self.assertEqual(w.inspect_day(self.folder)["status"], "interrupted")
         with self.assertRaisesRegex(w.Failed, "interrupted_call"):
             w.run(self.folder, self.clients)
         self.assertFalse(self.clients.jobs)
+
+    def test_abrupt_exit_after_durable_wait_does_not_rebill(self):
+        # Simulate abrupt loss of a separate host while the only remaining
+        # assignment is not yet due. Use local clients with no model bindings.
+        script = """
+import os, sys
+from pathlib import Path
+sys.path.insert(0,str(Path.cwd()))
+import workday as w
+from test_workday import Demo
+folder=Path(sys.argv[1])
+w.RUNS=folder.parent
+w.millis=lambda:10000
+save=w.save
+def crash_after_commit(path, content):
+    save(path,content)
+    if w.load(folder)['frame']['status']=='waiting':
+        os._exit(77)
+w.save=crash_after_commit
+w.run(folder,Demo())
+"""
+        child = subprocess.run(
+            [sys.executable, "-IB", "-c", script, str(self.folder)],
+            cwd=w.ROOT,
+            stdout=subprocess.DEVNULL,
+            timeout=12,
+            env={"LANG": "en_US.UTF-8"},
+        )
+        self.assertEqual(child.returncode, 77)
+        self.assertEqual(w.inspect_day(self.folder)["status"], "waiting")
+        self.clock.return_value = 21000
+        fresh = Demo()
+        final = w.run(self.folder, fresh)
+        self.assertEqual(final["status"], "closed")
+        self.assertEqual([j["ticket"] for j in fresh.jobs], [4, 5, 6])
+        self.assertEqual(fresh.jobs[0]["memory"], ["테오 private note"])
 
     def test_appended_change_wakes_just_one_agent(self):
         self.pause()

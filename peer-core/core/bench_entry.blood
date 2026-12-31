@@ -1,0 +1,5 @@
+namespace peer_core.comparison
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    peer_core.compare_workload()?
+}

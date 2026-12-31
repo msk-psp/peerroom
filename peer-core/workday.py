@@ -411,10 +411,23 @@ def run(
                 print(encode(letter), flush=True)
 
         def read_events():
-            for line in sys.stdin:
-                if stop.is_set():
-                    break
-                inbox.put(("event", line))
+            # A daemon blocked on sys.stdin's buffered reader can abort CPython
+            # at shutdown. Use the fd directly and never wait for the next line.
+            buf = b""
+            while not stop.is_set():
+                chunk = os.read(sys.stdin.fileno(), 4096)
+                if not chunk:
+                    if buf.strip():
+                        inbox.put(("event", buf))
+                    return
+                buf += chunk
+                while b"\n" in buf:
+                    line, buf = buf.split(b"\n", 1)
+                    if line.strip():
+                        inbox.put(("event", line))
+                if len(buf) > 32768:
+                    inbox.put(("oversized", None))
+                    return
 
         def start_jobs():
             for ticket in list(unissued):
@@ -480,6 +493,8 @@ def run(
                         else:
                             raise Failed("deadline") from None
                         continue
+                    if kind == "oversized":
+                        raise Failed("oversized_event")
                     if kind == "event":
                         submit(
                             "append",
@@ -512,6 +527,8 @@ def inspect_day(folder, write=False):
     data = load(folder)
     with runtime(data) as send:
         frame, _ = restore(data, send)
+    if data["status"] == "interrupted":
+        frame["status"] = "interrupted"
     if write:
         save(folder / "transcript.md", transcript(data, frame))
     return frame

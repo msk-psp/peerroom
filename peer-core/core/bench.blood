@@ -1,0 +1,39 @@
+namespace peer_core
+
+// The caller sends pre-parsed inputs once per sample. The timer excludes
+// process startup and the input/output codec, not allocation or dispatch.
+@derive(std.Json)
+priv struct Workload {
+    plan: Plan
+    steps: Vec<Signal>
+    loops: u64
+}
+
+priv fn exercise(sample: Workload) -> u64 {
+    if !valid_plan(sample.plan) { return 0 }
+    let day = open_day(sample.plan)
+    let frame = poll_day(mut day)
+    let count = frame.jobs.len()
+    for step in sample.steps {
+        if !advance_day(mut day,step).is_empty() { return 0 }
+        frame = poll_day(mut day)
+        count += frame.jobs.len()
+    }
+    if frame.status != "closed" || frame.calls != 5 || frame.letters.len() != 2 ||
+        frame.letters[0].answered_by != 2 || frame.letters[1].read_in != 5 {
+        return 0
+    }
+    count
+}
+
+pub fn compare_workload() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let sample: Workload = std.json.decode(read_frame()?)?
+    if sample.loops == 0 || sample.loops > 100000 || exercise(sample) != 5 { return 2 }
+    let count: u64 = 0
+    let start = std.perf.now_ns()
+    for _ in 0..sample.loops { count += exercise(sample).black_box() }
+    let elapsed = std.perf.now_ns() - start
+    if count != sample.loops * 5 { return 3 }
+    std.sys.Stdio.write_out("$elapsed\n")?
+    0
+}
